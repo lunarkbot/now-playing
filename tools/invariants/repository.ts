@@ -7,17 +7,17 @@ export interface SourceFile {
     readonly text: string;
 }
 
-/** Directories never entered: dependencies, build output, generated files, editor state. */
+/** Directories never entered, by repository-relative path: dependencies, build output, generated files, editor state. */
 const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set([
     '.git',
     '.idea',
     '.vscode',
     'coverage',
     'dist',
-    'gen',
-    'icons',
     'node_modules',
-    'target',
+    'src-tauri/gen',
+    'src-tauri/icons',
+    'src-tauri/target',
 ]);
 
 /** Extensions of the files a check may read. */
@@ -26,6 +26,8 @@ const SOURCE_EXTENSIONS: ReadonlySet<string> = new Set([
     '.ts',
     '.tsx',
     '.json',
+    '.json5',
+    '.toml',
 ]);
 
 /**
@@ -46,9 +48,7 @@ export async function readRepository(root: string): Promise<SourceFile[]> {
                         ? entry.name
                         : `${directory}/${entry.name}`;
                 if (entry.isDirectory()) {
-                    return SKIPPED_DIRECTORIES.has(entry.name)
-                        ? []
-                        : walk(path);
+                    return SKIPPED_DIRECTORIES.has(path) ? [] : walk(path);
                 }
                 return entry.isFile() &&
                     SOURCE_EXTENSIONS.has(extname(entry.name))

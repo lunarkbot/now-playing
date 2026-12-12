@@ -1,5 +1,3 @@
-import { basename } from 'node:path';
-
 import ts from 'typescript';
 
 import type { SourceFile } from './repository.ts';
@@ -17,6 +15,12 @@ const TEST_FILE = /\.test\.tsx?$/;
 const isFrontendSource = (path: string) =>
     /^src\/.*\.tsx?$/.test(path) && !TEST_FILE.test(path);
 
+const isRustSource = (path: string) => /^src-tauri\/src\/.*\.rs$/.test(path);
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function parseTypeScript(file: SourceFile): ts.SourceFile {
     return ts.createSourceFile(
         file.path,
@@ -29,60 +33,97 @@ function parseTypeScript(file: SourceFile): ts.SourceFile {
 
 // --- command-registration --------------------------------------------------
 
-/** The `commands::<module>::<fn>` paths declared with `#[command]` in `src-tauri/src/commands/`. */
-export function definedCommands(files: readonly SourceFile[]): string[] {
-    return files
-        .filter((file) =>
-            /^src-tauri\/src\/commands\/[^/]+\.rs$/.test(file.path),
-        )
-        .flatMap((file) => {
-            const module = basename(file.path, '.rs');
-            const { code } = lexRust(file.text);
-            return [
-                ...code.matchAll(
-                    /#\[(?:tauri::)?command\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*pub\s+(?:async\s+)?fn\s+(\w+)/g,
-                ),
-            ].map((match) => `commands::${module}::${match[1] ?? ''}`);
-        });
+const COMMAND =
+    /#\[(?:tauri::)?command\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)/g;
+
+/** The `<area>` of `src-tauri/src/commands/<area>.rs`; `mod.rs` is no area. */
+function commandArea(path: string): string | undefined {
+    const area = /^src-tauri\/src\/commands\/([^/]+)\.rs$/.exec(path)?.[1];
+    return area === 'mod' ? undefined : area;
 }
 
-/** The paths listed in `generate_handler![…]` in `src-tauri/src/lib.rs`. */
+function commandNames(rust: string): string[] {
+    return [...lexRust(rust).code.matchAll(COMMAND)].map(
+        (match) => match[1] ?? '',
+    );
+}
+
+/** The `commands::<area>::<fn>` paths declared with `#[command]` in `src-tauri/src/commands/<area>.rs`. */
+export function definedCommands(files: readonly SourceFile[]): string[] {
+    return files.flatMap((file) => {
+        const area = commandArea(file.path);
+        return area === undefined
+            ? []
+            : commandNames(file.text).map(
+                  (name) => `commands::${area}::${name}`,
+              );
+    });
+}
+
+/** The paths listed in `generate_handler![…]` in `src-tauri/src/lib.rs`, without attributes or `crate::`. */
 export function registeredCommands(libRs: string): string[] {
-    const { code } = lexRust(libRs);
+    const code = lexRust(libRs).code.replace(/#\[[^\]]*\]/g, '');
     const body = /generate_handler!\s*\[([^\]]*)\]/.exec(code)?.[1] ?? '';
     return body
         .split(',')
-        .map((path) => path.trim())
+        .map((path) => path.trim().replace(/^crate::/, ''))
         .filter((path) => path !== '');
 }
 
-/** Every `invoke('name')` in the frontend, outside tests. */
+/**
+ * Every `invoke(…)` in the frontend, outside tests: by its literal name, or `undefined`
+ * when the name is computed and cannot be checked.
+ */
 export function invokedCommands(
     files: readonly SourceFile[],
-): { name: string; file: string }[] {
+): { name: string | undefined; file: string }[] {
     return files
         .filter((file) => isFrontendSource(file.path))
         .flatMap((file) => {
-            const found: { name: string; file: string }[] = [];
+            const source = parseTypeScript(file);
+            const aliases = new Set(['invoke']);
+            for (const statement of source.statements) {
+                const bindings =
+                    ts.isImportDeclaration(statement) &&
+                    statement.importClause?.namedBindings;
+                if (bindings && ts.isNamedImports(bindings)) {
+                    for (const element of bindings.elements) {
+                        if (element.propertyName?.text === 'invoke') {
+                            aliases.add(element.name.text);
+                        }
+                    }
+                }
+            }
+
+            const found: { name: string | undefined; file: string }[] = [];
             const visit = (node: ts.Node): void => {
                 if (
                     ts.isCallExpression(node) &&
-                    ts.isIdentifier(node.expression) &&
-                    node.expression.text === 'invoke'
+                    ((ts.isIdentifier(node.expression) &&
+                        aliases.has(node.expression.text)) ||
+                        (ts.isPropertyAccessExpression(node.expression) &&
+                            node.expression.name.text === 'invoke'))
                 ) {
                     const [first] = node.arguments;
-                    if (first !== undefined && ts.isStringLiteralLike(first)) {
-                        found.push({ name: first.text, file: file.path });
-                    }
+                    found.push({
+                        name:
+                            first !== undefined && ts.isStringLiteralLike(first)
+                                ? first.text
+                                : undefined,
+                        file: file.path,
+                    });
                 }
                 ts.forEachChild(node, visit);
             };
-            visit(parseTypeScript(file));
+            visit(source);
             return found;
         });
 }
 
-/** A command defined but not registered, registered but not defined, or invoked but absent. */
+/**
+ * A command defined but not registered, registered but not defined, declared where this
+ * check cannot see it, or invoked by a name nothing answers or nothing can check.
+ */
 export function checkCommandRegistration(
     files: readonly SourceFile[],
     libRs: string,
@@ -108,38 +149,81 @@ export function checkCommandRegistration(
                 file: 'src-tauri/src/lib.rs',
                 message: `\`generate_handler!\` in src-tauri/src/lib.rs lists \`${path}\`, which is no #[command] in src-tauri/src/commands/. Remove the entry or restore the command.`,
             })),
-        ...invokedCommands(files)
-            .filter(({ name }) => !names.has(name))
-            .map(({ name, file }) => ({
-                check: 'command-registration',
-                file,
-                message: `invokes \`${name}\`, which no registered command answers. The call would reject at runtime; fix the name, or define and register the command in src-tauri/src/commands/ and src-tauri/src/lib.rs.`,
-            })),
+        ...files
+            .filter(
+                (file) =>
+                    isRustSource(file.path) &&
+                    commandArea(file.path) === undefined,
+            )
+            .flatMap((file) =>
+                commandNames(file.text).map((name) => ({
+                    check: 'command-registration',
+                    file: file.path,
+                    message: `declares the #[command] \`${name}\` outside src-tauri/src/commands/<area>.rs, where this check cannot match it to \`generate_handler!\`. Move it into a module there.`,
+                })),
+            ),
+        ...invokedCommands(files).flatMap(({ name, file }) => {
+            if (name === undefined) {
+                return [
+                    {
+                        check: 'command-registration',
+                        file,
+                        message:
+                            'calls `invoke` with a computed command name, which this check cannot match to a registered command. Pass the name as a string literal at the call site.',
+                    },
+                ];
+            }
+            return names.has(name)
+                ? []
+                : [
+                      {
+                          check: 'command-registration',
+                          file,
+                          message: `invokes \`${name}\`, which no registered command answers. The call would reject at runtime; fix the name, or define and register the command in src-tauri/src/commands/ and src-tauri/src/lib.rs.`,
+                      },
+                  ];
+        }),
     ];
 }
 
 // --- host-budget -----------------------------------------------------------
 
-const URL_HOST = /\b[a-z][a-z0-9+.-]*:\/\/([^/\s:?#'"{}`]+)/gi;
+/** The authority of a URL: what lies between `scheme://` and the path, query or fragment. */
+const URL_AUTHORITY = /\b[a-z][a-z0-9+.-]*:\/\/([^/\s?#'"`{}\\]+)/gi;
+/** A host written without a scheme, as CSP sources and socket addresses do: `//h`, `*.h`, `h:443`, `h/path`. */
+const HOST_TOKEN =
+    /^(?:\/\/)?(?:\*\.)?([a-z0-9.-]+)(?::(?:\d+|\*))?(?:\/\S*)?$/i;
 const BARE_HOST = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i;
 const FILE_LIKE =
     /\.(?:rs|ts|tsx|js|mjs|json|toml|dat|ico|png|svg|css|html|md|txt|exe)$/i;
 
-/** Configs that go into the binary and decide what the app may load or call. */
-const SHIPPED_CONFIG =
-    /^src-tauri\/(?:tauri\.conf\.json|capabilities\/[^/]+\.json)$/;
+const TAURI_CONFIG = /^src-tauri\/tauri(?:\.[a-z]+)?\.conf\.json$/;
+const CAPABILITY_FILE = /^src-tauri\/capabilities\/.+$/;
 
-/** Hosts named in the strings of shipped code and config: URLs, and bare host names. */
+/** The host of a URL authority: userinfo before the last `@` and a port after the last `:` dropped. */
+function hostOf(authority: string): string {
+    return authority.replace(/^.*@/, '').replace(/:[^:\]]*$/, '');
+}
+
+/**
+ * Hosts named in the strings of shipped code and config: in URLs, and written bare.
+ *
+ * @throws {SyntaxError} If a shipped JSON config does not parse.
+ */
 export function namedHosts(
     files: readonly SourceFile[],
 ): { host: string; file: string }[] {
     return files.flatMap((file) =>
         stringsOf(file).flatMap((text) => {
-            const fromUrls = [...text.matchAll(URL_HOST)].map(
-                (match) => match[1] ?? '',
+            const fromUrls = [...text.matchAll(URL_AUTHORITY)].map((match) =>
+                hostOf(match[1] ?? ''),
             );
-            const bare =
-                BARE_HOST.test(text) && !FILE_LIKE.test(text) ? [text] : [];
+            const bare = text.split(/[\s;,\\]+/).flatMap((token) => {
+                const host = HOST_TOKEN.exec(token)?.[1] ?? '';
+                return BARE_HOST.test(host) && !FILE_LIKE.test(host)
+                    ? [host]
+                    : [];
+            });
             return [...fromUrls, ...bare]
                 .map((host) => host.toLowerCase())
                 .filter((host) => host !== '')
@@ -149,7 +233,7 @@ export function namedHosts(
 }
 
 function stringsOf(file: SourceFile): string[] {
-    if (/^src-tauri\/src\/.*\.rs$/.test(file.path)) {
+    if (isRustSource(file.path)) {
         const rust = lexRust(file.text);
         return rust.strings
             .filter(
@@ -175,7 +259,10 @@ function stringsOf(file: SourceFile): string[] {
         visit(parseTypeScript(file));
         return found;
     }
-    if (SHIPPED_CONFIG.test(file.path)) {
+    if (
+        TAURI_CONFIG.test(file.path) ||
+        (CAPABILITY_FILE.test(file.path) && file.path.endsWith('.json'))
+    ) {
         return jsonStrings(JSON.parse(file.text));
     }
     return [];
@@ -185,7 +272,7 @@ function stringsOf(file: SourceFile): string[] {
 function jsonStrings(value: unknown): string[] {
     if (typeof value === 'string') return [value];
     if (Array.isArray(value)) return value.flatMap(jsonStrings);
-    if (typeof value === 'object' && value !== null) {
+    if (isRecord(value)) {
         return Object.entries(value).flatMap(([key, inner]) =>
             key === '$schema' ? [] : jsonStrings(inner),
         );
@@ -193,7 +280,11 @@ function jsonStrings(value: unknown): string[] {
     return [];
 }
 
-/** A host in shipped code or config that is not on the reviewed list. */
+/**
+ * A host in shipped code or config that is not on the reviewed list.
+ *
+ * @throws {SyntaxError} If a shipped JSON config does not parse.
+ */
 export function checkHostBudget(
     files: readonly SourceFile[],
     allowed: ReadonlyMap<string, string>,
@@ -215,60 +306,111 @@ export function checkHostBudget(
 
 // --- capability-budget -----------------------------------------------------
 
-/** A permission granted in `src-tauri/capabilities/` that is not on the reviewed list. */
-export function checkCapabilities(
-    capabilities: readonly SourceFile[],
+/** The capabilities inlined in `app.security.capabilities`; plain strings there only name capability files. */
+function inlinedCapabilities(config: unknown): unknown[] {
+    const app = isRecord(config) ? config['app'] : undefined;
+    const security = isRecord(app) ? app['security'] : undefined;
+    const list: unknown = isRecord(security)
+        ? security['capabilities']
+        : undefined;
+    return Array.isArray(list)
+        ? list.filter((entry: unknown) => typeof entry !== 'string')
+        : [];
+}
+
+function checkCapability(
+    file: string,
+    capability: unknown,
     allowed: ReadonlyMap<string, string>,
 ): Failure[] {
-    return capabilities.flatMap((file) => {
-        const parsed: unknown = JSON.parse(file.text);
-        const permissions =
-            typeof parsed === 'object' &&
-            parsed !== null &&
-            'permissions' in parsed
-                ? parsed.permissions
-                : undefined;
-        if (!Array.isArray(permissions)) {
-            return [
-                {
-                    check: 'capability-budget',
-                    file: file.path,
-                    message:
-                        'has no `permissions` array, so its grants cannot be checked. Give it one.',
-                },
-            ];
-        }
-        return permissions.flatMap((entry: unknown): Failure[] => {
+    const failure = (message: string): Failure => ({
+        check: 'capability-budget',
+        file,
+        message,
+    });
+    if (!isRecord(capability)) {
+        return [
+            failure(
+                'holds a capability that is not a single JSON object, so its grants cannot be checked. Write one capability per object.',
+            ),
+        ];
+    }
+    const remote =
+        capability['remote'] === undefined
+            ? []
+            : [
+                  failure(
+                      'opens a capability to remote origins (`remote`), which tools/invariants/budgets.ts does not review. Remove it, or extend that list and this check to review the URLs first.',
+                  ),
+              ];
+    const permissions = capability['permissions'];
+    if (!Array.isArray(permissions)) {
+        return [
+            ...remote,
+            failure(
+                'has no `permissions` array, so its grants cannot be checked. Give it one.',
+            ),
+        ];
+    }
+    return [
+        ...remote,
+        ...permissions.flatMap((entry: unknown): Failure[] => {
             if (
-                typeof entry === 'object' &&
-                entry !== null &&
+                isRecord(entry) &&
                 Object.keys(entry).some((key) => key !== 'identifier')
             ) {
                 return [
-                    {
-                        check: 'capability-budget',
-                        file: file.path,
-                        message: `grants ${JSON.stringify(entry)}, a permission with its own scope or settings. The list in tools/invariants/budgets.ts reviews permission identifiers only; a scoped entry needs that list, and this check, extended to review the scope too.`,
-                    },
+                    failure(
+                        `grants ${JSON.stringify(entry)}, a permission with its own scope or settings. The list in tools/invariants/budgets.ts reviews permission identifiers only; a scoped entry needs that list, and this check, extended to review the scope too.`,
+                    ),
                 ];
             }
             const id =
                 typeof entry === 'string'
                     ? entry
-                    : typeof entry === 'object' &&
-                        entry !== null &&
-                        'identifier' in entry
-                      ? String(entry.identifier)
+                    : isRecord(entry) && 'identifier' in entry
+                      ? String(entry['identifier'])
                       : JSON.stringify(entry);
             return allowed.has(id)
                 ? []
                 : [
-                      {
-                          check: 'capability-budget',
-                          file: file.path,
-                          message: `grants \`${id}\`, which is not on the list in tools/invariants/budgets.ts. Each permission is something a compromised page could do with the app's authority; remove it, or add it to ALLOWED_PERMISSIONS with the reason the frontend needs it.`,
-                      },
+                      failure(
+                          `grants \`${id}\`, which is not on the list in tools/invariants/budgets.ts. Each permission is something a compromised page could do with the app's authority; remove it, or add it to ALLOWED_PERMISSIONS with the reason the frontend needs it.`,
+                      ),
                   ];
-        });
+        }),
+    ];
+}
+
+/**
+ * A permission granted in `src-tauri/capabilities/` or inlined in a Tauri config that is
+ * not on the reviewed list, or a grant this check cannot read.
+ *
+ * @throws {SyntaxError} If a capability file or a Tauri config does not parse.
+ */
+export function checkCapabilities(
+    files: readonly SourceFile[],
+    allowed: ReadonlyMap<string, string>,
+): Failure[] {
+    return files.flatMap((file) => {
+        if (CAPABILITY_FILE.test(file.path)) {
+            if (!file.path.endsWith('.json')) {
+                return [
+                    {
+                        check: 'capability-budget',
+                        file: file.path,
+                        message:
+                            'is a capability file this check cannot read, and Tauri loads it all the same. Write it as JSON.',
+                    },
+                ];
+            }
+            return checkCapability(file.path, JSON.parse(file.text), allowed);
+        }
+        if (TAURI_CONFIG.test(file.path)) {
+            return inlinedCapabilities(JSON.parse(file.text)).flatMap(
+                (capability) => checkCapability(file.path, capability, allowed),
+            );
+        }
+        return [];
     });
 }

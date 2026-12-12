@@ -9,7 +9,7 @@ export interface RustFile {
     readonly strings: readonly StringLiteral[];
     /** The source with comments and literals blanked, newlines kept, offsets intact. */
     readonly code: string;
-    /** Inclusive line ranges of `#[cfg(test)]` modules and impl blocks. */
+    /** Inclusive line ranges of test-only modules and impl blocks: `cfg(test)` or `cfg(all(test, …))`. */
     readonly testLines: readonly (readonly [number, number])[];
 }
 
@@ -133,14 +133,14 @@ export function lexRust(text: string): RustFile {
     return { strings, code: masked, testLines: testModules(masked, lineOf) };
 }
 
-/** The line ranges of `#[cfg(test)]` modules and impl blocks in blanked Rust code. */
+/** The line ranges of test-only modules and impl blocks in blanked Rust code. */
 function testModules(
     code: string,
     lineOf: (offset: number) => number,
 ): [number, number][] {
     return [
         ...code.matchAll(
-            /#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:mod\s+\w+|impl\b[^{;]*)\s*\{/g,
+            /#\[cfg\((?:test|all\([^()]*\btest\b[^()]*\))\)\]\s*(?:#\[[^\]]*\]\s*)*(?:(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+|impl\b[^{;]*)\s*\{/g,
         ),
     ].map((match) => {
         let depth = 1;
