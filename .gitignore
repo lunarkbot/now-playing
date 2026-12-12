@@ -27,3 +27,8 @@ src-tauri/gen/schemas
 !.vscode/extensions.json
 .DS_Store
 Thumbs.db
+
+# Code review notes from AI reviewers: working material, never committed
+*.review.md
+*.pr-review.md
+*.audit.md

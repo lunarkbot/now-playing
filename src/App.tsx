@@ -1,3 +1,4 @@
+/** The root view of the Now Playing window. */
 export function App() {
     return (
         <main className="app">
