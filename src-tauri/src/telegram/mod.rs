@@ -3,6 +3,8 @@
 mod client;
 mod types;
 
+#[cfg(test)]
+pub(crate) use client::fake_api;
 pub use client::{Bot, TelegramError};
 pub use types::{
     BusinessBotRights, BusinessConnection, Chat, ChatFullInfo, ChatKind, EmojiStatus, Message,

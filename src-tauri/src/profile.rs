@@ -94,7 +94,7 @@ pub fn restorable_emoji_status(original: Option<EmojiStatus>, now: i64) -> Optio
     original.filter(|status| {
         status
             .expires_at
-            .is_none_or(|expires_at| expires_at > now + RESTORE_MARGIN_SECS)
+            .is_none_or(|expires_at| expires_at > now.saturating_add(RESTORE_MARGIN_SECS))
     })
 }
 
@@ -126,14 +126,20 @@ pub async fn set_bio(
     if length > BIO_LIMIT {
         return Err(ProfileError::BioTooLong(length));
     }
-    if state.original_bio.is_none() {
+    let took_copy = state.original_bio.is_none();
+    if took_copy {
         let chat = bot.get_chat(owner).await?;
-        state.original_bio = Some(OriginalBio { bio: chat.bio });
-        file.save(state)?;
+        commit(file, state, |s| {
+            s.original_bio = Some(OriginalBio { bio: chat.bio })
+        })?;
     }
-    bot.set_business_account_bio(&connection_id, Some(bio))
-        .await?;
-    Ok(())
+    let written = bot
+        .set_business_account_bio(&connection_id, Some(bio))
+        .await;
+    if took_copy && refused(&written) {
+        let _ = commit(file, state, |s| s.original_bio = None);
+    }
+    Ok(written?)
 }
 
 /// Sets the owner's emoji status, saving the user's own first.
@@ -149,15 +155,20 @@ pub async fn set_emoji_status(
     status: &EmojiStatus,
 ) -> Result<(), ProfileError> {
     let owner = owner(state)?;
-    if state.original_emoji_status.is_none() {
+    let took_copy = state.original_emoji_status.is_none();
+    if took_copy {
         let chat = bot.get_chat(owner).await?;
-        state.original_emoji_status = Some(OriginalEmojiStatus {
-            status: chat.emoji_status(),
-        });
-        file.save(state)?;
+        commit(file, state, |s| {
+            s.original_emoji_status = Some(OriginalEmojiStatus {
+                status: chat.emoji_status(),
+            });
+        })?;
     }
-    bot.set_user_emoji_status(owner, Some(status)).await?;
-    Ok(())
+    let written = bot.set_user_emoji_status(owner, Some(status)).await;
+    if took_copy && refused(&written) {
+        let _ = commit(file, state, |s| s.original_emoji_status = None);
+    }
+    Ok(written?)
 }
 
 /// Puts back the user's own bio and emoji status, whichever the app replaced, and forgets
@@ -187,8 +198,7 @@ async fn restore_bio(bot: &Bot, file: &StateFile, state: &mut State) -> Result<b
     let connection_id = writable_link(state)?.connection_id.as_str();
     bot.set_business_account_bio(connection_id, original.bio.as_deref())
         .await?;
-    state.original_bio = None;
-    file.save(state)?;
+    commit(file, state, |s| s.original_bio = None)?;
     Ok(true)
 }
 
@@ -203,9 +213,29 @@ async fn restore_emoji_status(
     let status = restorable_emoji_status(original.status.clone(), unix_now());
     bot.set_user_emoji_status(owner(state)?, status.as_ref())
         .await?;
-    state.original_emoji_status = None;
-    file.save(state)?;
+    commit(file, state, |s| s.original_emoji_status = None)?;
     Ok(true)
+}
+
+/// Applies `change` to the state only once the changed state is saved: memory must never
+/// hold a copy of the user's own profile that the file lacks, or the reverse.
+fn commit(
+    file: &StateFile,
+    state: &mut State,
+    change: impl FnOnce(&mut State),
+) -> Result<(), StateError> {
+    let mut next = state.clone();
+    change(&mut next);
+    file.save(&next)?;
+    *state = next;
+    Ok(())
+}
+
+/// Telegram refused the write, so the profile is unchanged and a copy taken for it must go:
+/// kept, it would later overwrite what the user sets by hand. A transport error is not a
+/// refusal: the write may have landed.
+fn refused(result: &Result<(), TelegramError>) -> bool {
+    matches!(result, Err(TelegramError::Api { .. }))
 }
 
 fn owner(state: &State) -> Result<UserId, ProfileError> {
@@ -232,8 +262,185 @@ fn writable_link(state: &State) -> Result<&BusinessLink, ProfileError> {
 
 //region Unit Tests
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "tests fail loudly on a bad fixture"
+)]
 mod tests {
     use super::*;
+    use crate::state::Owner;
+    use crate::telegram::fake_api;
+
+    const GET_CHAT: (&str, &str) = (
+        "getChat",
+        r#"{"ok":true,"result":{"id":42,"type":"private","bio":"my own bio","emoji_status_custom_emoji_id":"111"}}"#,
+    );
+    const OK: &str = r#"{"ok":true,"result":true}"#;
+    const REFUSED: &str =
+        r#"{"ok":false,"error_code":403,"description":"Forbidden: not enough rights"}"#;
+
+    /// A bound owner with a Business connection that may edit the bio.
+    fn ready() -> State {
+        State {
+            owner: Some(Owner {
+                id: UserId(42),
+                name: "Ada".to_owned(),
+            }),
+            business: Some(BusinessLink {
+                connection_id: "conn".to_owned(),
+                can_edit_bio: true,
+                is_enabled: true,
+            }),
+            ..State::default()
+        }
+    }
+
+    /// A fresh folder of its own under the system temp dir.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir()
+            .join("now-playing-tests")
+            .join(format!("profile-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn writable(name: &str) -> StateFile {
+        StateFile::new(scratch(name).join("state.json"))
+    }
+
+    /// A state file whose folder is a file, so every save fails.
+    fn unwritable(name: &str) -> StateFile {
+        let blocker = scratch(name).join("blocker");
+        std::fs::write(&blocker, b"").unwrap();
+        StateFile::new(blocker.join("state.json"))
+    }
+
+    #[tokio::test]
+    async fn bio_is_saved_then_written_then_restored() {
+        let api = fake_api::serve(&[GET_CHAT, ("setBusinessAccountBio", OK)]);
+        let file = writable("roundtrip");
+        let mut state = ready();
+
+        set_bio(&api.bot, &file, &mut state, "🎧 Song")
+            .await
+            .unwrap();
+        let saved = Some(OriginalBio {
+            bio: Some("my own bio".to_owned()),
+        });
+        assert_eq!(state.original_bio, saved);
+        assert_eq!(file.load().unwrap().original_bio, saved);
+
+        let restored = restore(&api.bot, &file, &mut state).await.unwrap();
+        assert!(restored.bio && !restored.emoji_status);
+        assert_eq!(state.original_bio, None);
+        assert_eq!(file.load().unwrap().original_bio, None);
+        let calls = api.calls();
+        assert_eq!(
+            api.methods(),
+            ["getChat", "setBusinessAccountBio", "setBusinessAccountBio"]
+        );
+        assert!(
+            calls[2].1.contains(r#""bio":"my own bio""#),
+            "{}",
+            calls[2].1
+        );
+    }
+
+    #[tokio::test]
+    async fn copy_that_could_not_be_saved_is_not_kept() {
+        let api = fake_api::serve(&[GET_CHAT, ("setBusinessAccountBio", OK)]);
+        let mut state = ready();
+        let result = set_bio(&api.bot, &unwritable("unsaved"), &mut state, "x").await;
+        assert!(matches!(result, Err(ProfileError::State(_))), "{result:?}");
+        assert_eq!(
+            state.original_bio, None,
+            "memory claims a copy the file lacks"
+        );
+        assert_eq!(
+            api.methods(),
+            ["getChat"],
+            "wrote the bio without a saved copy"
+        );
+    }
+
+    #[tokio::test]
+    async fn restored_copy_is_kept_until_the_file_forgets_it() {
+        let api = fake_api::serve(&[("setBusinessAccountBio", OK)]);
+        let original = Some(OriginalBio { bio: None });
+        let mut state = State {
+            original_bio: original.clone(),
+            ..ready()
+        };
+        let result = restore(&api.bot, &unwritable("restore"), &mut state).await;
+        assert!(matches!(result, Err(ProfileError::State(_))), "{result:?}");
+        assert_eq!(state.original_bio, original);
+    }
+
+    #[tokio::test]
+    async fn refused_bio_drops_the_copy_it_just_took() {
+        let api = fake_api::serve(&[GET_CHAT, ("setBusinessAccountBio", REFUSED)]);
+        let file = writable("refused-bio");
+        let mut state = ready();
+        let result = set_bio(&api.bot, &file, &mut state, "x").await;
+        assert!(
+            matches!(
+                result,
+                Err(ProfileError::Telegram(TelegramError::Api { code: 403, .. }))
+            ),
+            "{result:?}"
+        );
+        assert_eq!(state.original_bio, None);
+        assert_eq!(file.load().unwrap().original_bio, None);
+    }
+
+    #[tokio::test]
+    async fn refused_emoji_status_drops_the_copy_it_just_took() {
+        let api = fake_api::serve(&[GET_CHAT, ("setUserEmojiStatus", REFUSED)]);
+        let file = writable("refused-status");
+        let mut state = ready();
+        let status = EmojiStatus {
+            custom_emoji_id: "222".to_owned(),
+            expires_at: None,
+        };
+        let result = set_emoji_status(&api.bot, &file, &mut state, &status).await;
+        assert!(
+            matches!(
+                result,
+                Err(ProfileError::Telegram(TelegramError::Api { .. }))
+            ),
+            "{result:?}"
+        );
+        assert_eq!(state.original_emoji_status, None);
+        assert_eq!(file.load().unwrap().original_emoji_status, None);
+    }
+
+    #[tokio::test]
+    async fn refused_write_keeps_a_copy_taken_earlier() {
+        let api = fake_api::serve(&[("setBusinessAccountBio", REFUSED)]);
+        let file = writable("refused-later");
+        let original = Some(OriginalBio {
+            bio: Some("from before".to_owned()),
+        });
+        let mut state = State {
+            original_bio: original.clone(),
+            ..ready()
+        };
+        let result = set_bio(&api.bot, &file, &mut state, "x").await;
+        assert!(result.is_err());
+        assert_eq!(
+            state.original_bio, original,
+            "the app's earlier text is still in the bio"
+        );
+    }
+
+    #[test]
+    fn far_future_now_does_not_overflow() {
+        assert_eq!(
+            restorable_emoji_status(Some(status(Some(i64::MAX))), i64::MAX),
+            None
+        );
+    }
 
     fn track(artist: &str, title: &str) -> Track {
         Track {

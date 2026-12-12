@@ -217,15 +217,19 @@ async fn set_bio(text: &str) -> Result<(), CliError> {
 }
 
 async fn set_status(emoji_id: &str, minutes: &str) -> Result<(), CliError> {
-    let minutes: i64 = minutes
-        .parse()
-        .map_err(|_| CliError::Usage(format!("not a number of minutes: {minutes}")))?;
+    let minutes: u32 =
+        minutes.parse().ok().filter(|&m| m > 0).ok_or_else(|| {
+            CliError::Usage(format!("not a positive number of minutes: {minutes}"))
+        })?;
+    if emoji_id.trim().is_empty() {
+        return Err(CliError::Usage("the custom emoji id is empty".to_owned()));
+    }
     let bot = bot()?;
     let file = StateFile::in_app_data()?;
     let mut state = file.load()?;
     let status = EmojiStatus {
         custom_emoji_id: emoji_id.to_owned(),
-        expires_at: Some(profile::unix_now() + minutes * 60),
+        expires_at: Some(profile::unix_now().saturating_add(i64::from(minutes) * 60)),
     };
     profile::set_emoji_status(&bot, &file, &mut state, &status).await?;
     println!("Emoji status set. `just debug restore` puts yours back.");

@@ -1,8 +1,9 @@
 //! What the app remembers between runs: the owner, the Business connection, the update
 //! offset, and the user's own bio and emoji status while the app's are in their place.
 
+use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
 
@@ -171,10 +172,13 @@ impl StateFile {
         if let Some(dir) = self.path.parent() {
             fs::create_dir_all(dir).map_err(write_error)?;
         }
-        // Written aside, then renamed over the old file: a crash mid-write must not leave
-        // a torn file where the user's own bio was.
+        // Written aside, flushed to disk, then renamed over the old file: a crash or power
+        // loss must not leave a torn or empty file where the user's own bio was.
         let staged = self.path.with_extension("tmp");
-        fs::write(&staged, text).map_err(write_error)?;
+        let mut file = fs::File::create(&staged).map_err(write_error)?;
+        file.write_all(&text).map_err(write_error)?;
+        file.sync_all().map_err(write_error)?;
+        drop(file);
         fs::rename(&staged, &self.path).map_err(write_error)
     }
 }

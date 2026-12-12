@@ -71,7 +71,11 @@ impl Bot {
     }
 
     fn with_base(base: String) -> Result<Self, TelegramError> {
+        // The token is in the URL: a followed redirect would carry it to another host in
+        // the Referer header. The Bot API never redirects.
         let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .referer(false)
             .build()
             .map_err(TelegramError::Client)?;
         Ok(Self { http, base })
@@ -231,6 +235,92 @@ fn parse_response<R: DeserializeOwned>(
 }
 
 //region Unit Tests
+/// A Bot API stand-in on loopback, for tests of code that calls the bot.
+#[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a broken test server fails the test loudly"
+)]
+pub(crate) mod fake_api {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    use super::Bot;
+
+    /// A served fake: the bot that calls it, and the calls it received.
+    pub(crate) struct FakeApi {
+        pub(crate) bot: Bot,
+        calls: Arc<Mutex<Vec<(String, String)>>>,
+    }
+
+    impl FakeApi {
+        /// The `(method, JSON body)` of every call so far, in order.
+        pub(crate) fn calls(&self) -> Vec<(String, String)> {
+            self.calls.lock().unwrap().clone()
+        }
+
+        /// The names of the methods called so far, in order.
+        pub(crate) fn methods(&self) -> Vec<String> {
+            self.calls().into_iter().map(|(method, _)| method).collect()
+        }
+    }
+
+    /// Answers each listed method with its body; any other method is refused with 404.
+    pub(crate) fn serve(answers: &[(&'static str, &'static str)]) -> FakeApi {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let answers = answers.to_vec();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let method = line
+                    .split(' ')
+                    .nth(1)
+                    .and_then(|path| path.rsplit('/').next())
+                    .unwrap_or_default()
+                    .to_owned();
+                let mut length = 0;
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).unwrap();
+                    if header.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = header.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let answer = answers.iter().find(|(name, _)| *name == method).map_or(
+                    r#"{"ok":false,"error_code":404,"description":"Not Found"}"#,
+                    |(_, body)| body,
+                );
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push((method, String::from_utf8(body).unwrap()));
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                )
+                .unwrap();
+            }
+        });
+        let bot = Bot::with_base(format!("http://127.0.0.1:{port}/bot1:fake")).unwrap();
+        FakeApi { bot, calls }
+    }
+}
+
 #[cfg(test)]
 #[expect(
     clippy::disallowed_methods,
@@ -297,6 +387,33 @@ mod tests {
     fn non_json_body_is_malformed() {
         let error = parse_response::<bool>("getChat", b"<html>Bad Gateway</html>").unwrap_err();
         assert!(matches!(error, TelegramError::Malformed(_)));
+    }
+
+    #[tokio::test]
+    async fn redirect_is_not_followed() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+        elsewhere.set_nonblocking(true).unwrap();
+        let target = elsewhere.local_addr().unwrap().port();
+        let api = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = api.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = api.accept().unwrap();
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{target}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+        });
+
+        let bot = Bot::with_base(format!("http://127.0.0.1:{port}/bot1:SECRET")).unwrap();
+        let error = bot.get_chat(UserId(1)).await.unwrap_err();
+        assert!(matches!(error, TelegramError::Malformed(_)), "{error:?}");
+        assert!(elsewhere.accept().is_err(), "the redirect was followed");
     }
 
     #[tokio::test]

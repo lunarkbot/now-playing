@@ -76,6 +76,23 @@ mod keyring {
         Ok(Entry::new_in_store(&store, SERVICE, ACCOUNT)?)
     }
 
+    /// What a Credential Manager read means for the token.
+    pub(super) fn stored(
+        read: Result<String, keyring_core::Error>,
+    ) -> Result<Option<BotToken>, TokenError> {
+        match read {
+            Ok(text) => BotToken::parse(&text)
+                .map(Some)
+                .map_err(|_| TokenError::StoredMalformed),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
+            // These errors carry the stored bytes, which may be the token itself.
+            Err(keyring_core::Error::BadEncoding(_) | keyring_core::Error::BadDataFormat(..)) => {
+                Err(TokenError::StoredMalformed)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
     impl BotToken {
         /// Reads the token from the Windows Credential Manager; `None` if none is stored.
         ///
@@ -84,13 +101,7 @@ mod keyring {
         /// [`TokenError::Keyring`] if the Credential Manager fails, or
         /// [`TokenError::StoredMalformed`] if what it holds is not a bot token.
         pub fn load() -> Result<Option<Self>, TokenError> {
-            match entry()?.get_password() {
-                Ok(text) => Self::parse(&text)
-                    .map(Some)
-                    .map_err(|_| TokenError::StoredMalformed),
-                Err(keyring_core::Error::NoEntry) => Ok(None),
-                Err(error) => Err(error.into()),
-            }
+            stored(entry()?.get_password())
         }
 
         /// Stores the token in the Windows Credential Manager, replacing any stored before.
@@ -137,6 +148,32 @@ mod tests {
                 "accepted {text:?}"
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn undecodable_stored_token_does_not_carry_its_bytes() {
+        let bytes = b"123456:SECRET".to_vec();
+        let error = keyring::stored(Err(keyring_core::Error::BadEncoding(bytes))).unwrap_err();
+        assert!(matches!(error, TokenError::StoredMalformed), "{error:?}");
+        assert!(!format!("{error:?}").contains("83, 69, 67"), "{error:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stored_token_reads() {
+        assert!(matches!(
+            keyring::stored(Err(keyring_core::Error::NoEntry)),
+            Ok(None)
+        ));
+        assert!(matches!(
+            keyring::stored(Ok("1:abc".to_owned())),
+            Ok(Some(_))
+        ));
+        assert!(matches!(
+            keyring::stored(Ok("garbage".to_owned())),
+            Err(TokenError::StoredMalformed)
+        ));
     }
 
     #[test]
