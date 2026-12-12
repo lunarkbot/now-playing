@@ -1,0 +1,31 @@
+# pnpm reads its settings from here, not from `.npmrc` or the `pnpm` field of
+# package.json. Every entry below is a refusal, not a preference: read the
+# paragraph above it before changing the value.
+
+# --- Supply chain ---------------------------------------------------------
+
+# Quarantine every newly published version for 3 days (the value is in minutes):
+# a compromised release is usually yanked well inside that window. pnpm resolves
+# to the newest version that is old enough on its own. Do not lower this to
+# unblock an install; a version genuinely needed early gets a scoped
+# `minimumReleaseAgeExclude` entry saying why.
+minimumReleaseAge: 4320
+
+# Exotic specifiers (git, tarball URLs, `file:`) are refused for anything a
+# transitive dependency asks for: a subdependency pointing at a git host bypasses
+# the registry entirely.
+blockExoticSubdeps: true
+
+# --- Install scripts ------------------------------------------------------
+
+# pnpm runs install scripts only for packages approved here. This is a map, not a
+# list: add entries one at a time, each with a sentence on what the script does.
+allowBuilds: {}
+
+# --- Version pins ---------------------------------------------------------
+
+overrides:
+  # `typescript-eslint@8` declares `typescript: <6.1.0`: TypeScript 7 breaks the
+  # lint step, not the type check. The override keeps a transitive dependency
+  # from pulling 7 in. Unpin when typescript-eslint declares support.
+  typescript: ~6.0.3

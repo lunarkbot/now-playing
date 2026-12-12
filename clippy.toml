@@ -1,0 +1,13 @@
+# Lets tests use the panicking accessors that `unwrap_used` / `expect_used` deny elsewhere.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+
+# A second barrier against panicking accessors that holds even where a lint group is
+# allowed. It has no test-aware toggle: test modules suppress it with
+# #[expect(clippy::disallowed_methods, reason = "…")].
+disallowed-methods = [
+  { path = "std::result::Result::unwrap", reason = "return a Result or handle the error explicitly" },
+  { path = "std::result::Result::expect", reason = "return a Result or handle the error explicitly" },
+  { path = "std::option::Option::unwrap", reason = "use a match, `?`, or `ok_or` instead" },
+  { path = "std::option::Option::expect", reason = "use a match, `?`, or `ok_or` instead" },
+]

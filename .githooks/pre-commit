@@ -1,0 +1,61 @@
+#!/bin/sh
+# Change-aware pre-commit gate: runs the part of `just ci` the staged files can affect.
+# Enabled by `just setup`. Requires `just`: cargo install just
+
+set -e
+
+# Some IDE and GUI launchers strip ~/.cargo/bin from PATH.
+case ":$PATH:" in
+    *":$HOME/.cargo/bin:"*) ;;
+    *) PATH="$HOME/.cargo/bin:$PATH" ;;
+esac
+
+if ! command -v just >/dev/null 2>&1; then
+    echo "pre-commit: 'just' not found on PATH. Install it with: cargo install just" >&2
+    exit 1
+fi
+
+# Deletions included: removing a module or a test breaks the build as surely as editing one.
+staged=$(git diff --cached --name-only --diff-filter=ACMRD)
+
+if [ -z "$staged" ]; then
+    exit 0
+fi
+
+matches() {
+    printf '%s\n' "$staged" | grep -qE "$1"
+}
+
+run_rust=0
+run_frontend=0
+
+# A change to the gate itself runs everything.
+if matches '(^|/)justfile$|^\.githooks/|(^|/)rustfmt\.toml$|(^|/)clippy\.toml$|(^|/)rust-toolchain\.toml$'; then
+    run_rust=1
+    run_frontend=1
+fi
+
+if matches '\.rs$|(^|/)Cargo\.(toml|lock)$|^src-tauri/'; then
+    run_rust=1
+fi
+
+if matches '\.(tsx?|m?js|css|html|ya?ml)$|(^|/)tsconfig.*\.json$|(^|/)package\.json$|(^|/)pnpm-lock\.yaml$|(^|/)\.prettier'; then
+    run_frontend=1
+fi
+
+just fmt-check
+
+if [ "$run_rust" -eq 1 ]; then
+    just lint
+    just test
+fi
+
+if [ "$run_frontend" -eq 1 ]; then
+    just fe-lint
+    just fe-format-check
+    just fe-typecheck
+    just fe-test
+else
+    # Rust and Tauri config carry invariants too: an unregistered command, a new host.
+    just invariants
+fi

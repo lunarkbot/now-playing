@@ -1,0 +1,78 @@
+# Now Playing task runner. `just` is a dev-only tool: cargo install just
+# Run `just` with no arguments to list the recipes.
+
+set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
+
+# The Tauri backend is a single crate: recipes name its manifest so they work from any directory.
+cargo_manifest := "src-tauri/Cargo.toml"
+
+# Show all recipes.
+default:
+    @just --list
+
+# One-time setup after cloning: install dependencies and enable the git hooks.
+setup:
+    pnpm install
+    git config core.hooksPath .githooks
+
+# Apply every mechanical fix: clippy, rustfmt, ESLint, Prettier. Review the diff afterwards.
+fix:
+    cargo clippy --manifest-path {{cargo_manifest}} --fix --all-targets --allow-dirty --allow-staged
+    cargo fmt --manifest-path {{cargo_manifest}} --all
+    pnpm exec eslint . --fix
+    pnpm exec prettier --write .
+
+# Format Rust and the frontend in place.
+fmt:
+    cargo fmt --manifest-path {{cargo_manifest}} --all
+    pnpm exec prettier --write .
+
+# Verify Rust formatting.
+fmt-check:
+    cargo fmt --manifest-path {{cargo_manifest}} --all --check
+
+# Clippy over every target; warnings fail.
+lint:
+    cargo clippy --manifest-path {{cargo_manifest}} --all-targets -- -D warnings
+
+# Rust tests.
+test:
+    cargo test --manifest-path {{cargo_manifest}}
+
+# Type-check the app, then `vite.config.ts` and `tools/`, which the app's tsconfig leaves out.
+fe-typecheck:
+    pnpm exec tsc --noEmit
+    pnpm exec tsc --noEmit -p tsconfig.node.json
+
+# ESLint; warnings fail.
+fe-lint:
+    pnpm exec eslint . --max-warnings 0
+
+# Verify Prettier formatting.
+fe-format-check:
+    pnpm exec prettier --check .
+
+# Frontend tests and repository invariants. Finding no tests is a failure.
+fe-test:
+    pnpm exec vitest run
+
+# Repository invariants alone, for a commit with no frontend file in it.
+invariants:
+    pnpm exec vitest run tools
+
+# Regenerate the app icons from src-tauri/icons/icon.svg, keeping only what Windows uses.
+[windows]
+icons:
+    pnpm exec tauri icon src-tauri/icons/icon.svg --output src-tauri/icons
+    Remove-Item -Recurse -Force src-tauri/icons/android, src-tauri/icons/ios, src-tauri/icons/icon.icns, src-tauri/icons/StoreLogo.png, src-tauri/icons/64x64.png, src-tauri/icons/Square*Logo.png
+
+# Run the app with hot reload.
+dev:
+    pnpm exec tauri dev
+
+# Release build with the installer.
+build:
+    pnpm exec tauri build
+
+# The full gate: every check, unconditionally.
+ci: fmt-check lint test fe-lint fe-format-check fe-typecheck fe-test

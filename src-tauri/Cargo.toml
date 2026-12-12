@@ -1,0 +1,39 @@
+[package]
+name = "now-playing"
+version = "0.1.0"
+description = "Shows the music playing on your PC in your Telegram status"
+authors = ["Sergej Bopp"]
+license = "MIT"
+repository = "https://github.com/lunarkbot/now-playing"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[lib]
+# The `_lib` suffix keeps the library apart from the `now-playing` binary: on Windows
+# the two would otherwise collide on the same output file name.
+name = "now_playing_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+# Panicking accessors are denied outside tests (clippy.toml relaxes them there).
+unwrap_used = "deny"
+expect_used = "deny"
+# Enables the method-level barrier declared in clippy.toml; it is allow-by-default.
+disallowed_methods = "deny"
+# Lints are silenced with #[expect(lint, reason = "…")]: an expectation fails once the
+# lint stops firing, so no suppression outlives its cause.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+panic = "warn"
+todo = "warn"
+unreachable = "warn"
