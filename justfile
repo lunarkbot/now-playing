@@ -1,4 +1,4 @@
-# Now Playing task runner. `just` is a dev-only tool: cargo install just
+# Now Playing Status task runner. `just` is a dev-only tool: cargo install just
 # Run `just` with no arguments to list the recipes.
 
 set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]

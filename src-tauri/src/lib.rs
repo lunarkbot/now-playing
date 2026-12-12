@@ -1,4 +1,4 @@
-//! Now Playing: shows the music playing on this PC in the user's Telegram status.
+//! Now Playing Status: shows the music playing on this PC in the user's Telegram status.
 
 pub mod media;
 pub mod profile;
@@ -16,7 +16,7 @@ pub fn run() {
     let context = tauri::generate_context!();
 
     if let Err(error) = tauri::Builder::default().run(context) {
-        eprintln!("Now Playing failed to start: {error}");
+        eprintln!("Now Playing Status failed to start: {error}");
         std::process::exit(1);
     }
 }

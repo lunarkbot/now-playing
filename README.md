@@ -1,4 +1,4 @@
-# Now Playing
+# Now Playing Status
 
 Shows what you're listening to in your Telegram status. A Windows tray app that runs locally.
 

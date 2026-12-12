@@ -4,7 +4,7 @@ Rules for AI agents (and humans) working in this repository. Read it in full bef
 
 ## 1. Project
 
-**Now Playing** is a Windows tray app that shows the music playing on the user's PC in their Telegram status.
+**Now Playing Status** is a Windows tray app that shows the music playing on the user's PC in their Telegram status.
 
 - It reads the current track from Windows media sessions (SMTC), only from apps on the user's allow-list.
 - It writes to Telegram through the user's **own** bot: the bio through a Telegram Business connection, the emoji status through a permission granted once in a Mini App.
