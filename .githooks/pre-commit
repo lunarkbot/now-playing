@@ -39,11 +39,13 @@ if matches '\.rs$|(^|/)Cargo\.(toml|lock)$|^src-tauri/'; then
     run_rust=1
 fi
 
-if matches '\.(tsx?|m?js|css|html|ya?ml)$|(^|/)tsconfig.*\.json$|(^|/)package\.json$|(^|/)pnpm-lock\.yaml$|(^|/)\.prettier'; then
+if matches '\.(tsx?|jsx?|[cm]js|css|html|json|ya?ml)$|(^|/)\.prettier'; then
     run_frontend=1
 fi
 
 just fmt-check
+# Prettier also reads files no pattern above names, such as .editorconfig, and is cheap.
+just fe-format-check
 
 if [ "$run_rust" -eq 1 ]; then
     just lint
@@ -52,7 +54,6 @@ fi
 
 if [ "$run_frontend" -eq 1 ]; then
     just fe-lint
-    just fe-format-check
     just fe-typecheck
     just fe-test
 else
