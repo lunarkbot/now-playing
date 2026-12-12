@@ -1,4 +1,7 @@
 import { readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
@@ -76,6 +79,61 @@ describe('command-registration', () => {
         };
         expect(definedCommands([noise])).toEqual([]);
     });
+
+    it('reads a command with restricted visibility', () => {
+        const scoped: SourceFile = {
+            path: 'src-tauri/src/commands/media.rs',
+            text: '#[tauri::command]\npub(crate) async fn current_track() {}\n',
+        };
+        expect(definedCommands([scoped])).toEqual([
+            'commands::media::current_track',
+        ]);
+    });
+
+    it('reads registrations behind attributes and a crate:: prefix', () => {
+        const gated =
+            'tauri::generate_handler![\n    #[cfg(windows)]\n    commands::telegram::set_bio,\n    crate::commands::telegram::get_status,\n]';
+        expect(checkCommandRegistration([commands, view], gated)).toEqual([]);
+    });
+
+    it('refuses a command declared outside commands/<area>.rs', () => {
+        const stray = (path: string): SourceFile => ({
+            path,
+            text: '#[tauri::command]\nfn greet() {}\n',
+        });
+        expect(
+            checks(
+                checkCommandRegistration(
+                    [
+                        stray('src-tauri/src/lib.rs'),
+                        stray('src-tauri/src/commands/mod.rs'),
+                    ],
+                    lib.replace(/ {4}commands.*\n/g, ''),
+                ),
+            ),
+        ).toEqual(['command-registration', 'command-registration']);
+    });
+
+    it('reads invoke through an alias and a namespace', () => {
+        const aliased: SourceFile = {
+            path: 'src/x.ts',
+            text: "import { invoke as call } from '@tauri-apps/api/core';\nimport * as core from '@tauri-apps/api/core';\nawait call('setbio');\nawait core.invoke('getstatus');",
+        };
+        expect(invokedCommands([aliased])).toEqual([
+            { name: 'setbio', file: 'src/x.ts' },
+            { name: 'getstatus', file: 'src/x.ts' },
+        ]);
+    });
+
+    it('refuses an invoke whose name is computed', () => {
+        const computed: SourceFile = {
+            path: 'src/x.ts',
+            text: 'const call = (name: string) => invoke(name);',
+        };
+        expect(
+            checks(checkCommandRegistration([commands, computed], lib)),
+        ).toEqual(['command-registration']);
+    });
 });
 
 describe('host-budget', () => {
@@ -147,6 +205,95 @@ describe('host-budget', () => {
         };
         expect(checkHostBudget([rust, spec], allowed)).toEqual([]);
     });
+
+    it('ignores test modules gated on more than test, or visible to the crate', () => {
+        const rust: SourceFile = {
+            path: 'src-tauri/src/smtc.rs',
+            text: [
+                '#[cfg(all(test, windows))]',
+                'mod tests {',
+                '    const E: &str = "https://fixture.example.com";',
+                '}',
+                '#[cfg(test)]',
+                'pub(crate) mod support {',
+                '    const E: &str = "https://support.example.com";',
+                '}',
+            ].join('\n'),
+        };
+        expect(checkHostBudget([rust], allowed)).toEqual([]);
+    });
+
+    it('still reads a module gated on not(test)', () => {
+        const rust: SourceFile = {
+            path: 'src-tauri/src/smtc.rs',
+            text: '#[cfg(all(not(test), windows))]\nmod live {\n    const E: &str = "https://live.example.com";\n}\n',
+        };
+        expect(checks(checkHostBudget([rust], allowed))).toEqual([
+            'host-budget',
+        ]);
+    });
+
+    it('reads the host after the userinfo of a URL', () => {
+        const rust: SourceFile = {
+            path: 'src-tauri/src/telegram.rs',
+            text: 'const U: &str = "https://api.telegram.org:x@evil.example.com/bot";\n',
+        };
+        expect(namedHosts([rust]).map(({ host }) => host)).toEqual([
+            'evil.example.com',
+        ]);
+    });
+
+    it('reads a listed host inside an escaped Rust string', () => {
+        const rust: SourceFile = {
+            path: 'src-tauri/src/telegram.rs',
+            text: 'const S: &str = "{\\"url\\":\\"https://api.telegram.org\\"}\\n";\n',
+        };
+        expect(checkHostBudget([rust], allowed)).toEqual([]);
+    });
+
+    it('refuses hosts written without a scheme', () => {
+        const conf: SourceFile = {
+            path: 'src-tauri/tauri.conf.json',
+            text: JSON.stringify({
+                app: {
+                    security: {
+                        csp: "default-src 'self'; connect-src ipc: http://ipc.localhost cdn.example.com *.tracker.io",
+                    },
+                },
+            }),
+        };
+        const view: SourceFile = {
+            path: 'src/lib/x.ts',
+            text: "connect('socket.example.com:443');\nfetch('//analytics.example.com/e');",
+        };
+        expect(
+            namedHosts([conf, view])
+                .map(({ host }) => host)
+                .filter((host) => host !== 'ipc.localhost'),
+        ).toEqual([
+            'cdn.example.com',
+            'tracker.io',
+            'socket.example.com',
+            'analytics.example.com',
+        ]);
+    });
+
+    it('reads platform configs and nested capability files', () => {
+        const files: SourceFile[] = [
+            {
+                path: 'src-tauri/tauri.windows.conf.json',
+                text: JSON.stringify({ x: 'https://a.example.com' }),
+            },
+            {
+                path: 'src-tauri/capabilities/windows/main.json',
+                text: JSON.stringify({ x: 'https://b.example.com' }),
+            },
+        ];
+        expect(namedHosts(files).map(({ host }) => host)).toEqual([
+            'a.example.com',
+            'b.example.com',
+        ]);
+    });
 });
 
 describe('capability-budget', () => {
@@ -180,6 +327,59 @@ describe('capability-budget', () => {
             checks(checkCapabilities([capability([scoped])], allowed)),
         ).toEqual(['capability-budget']);
     });
+
+    it('refuses a capability open to remote origins', () => {
+        const remote: SourceFile = {
+            path: 'src-tauri/capabilities/default.json',
+            text: JSON.stringify({
+                permissions: ['core:default'],
+                remote: { urls: ['http://localhost:*'] },
+            }),
+        };
+        expect(checks(checkCapabilities([remote], allowed))).toEqual([
+            'capability-budget',
+        ]);
+    });
+
+    it('refuses a capability file it cannot read', () => {
+        const toml: SourceFile = {
+            path: 'src-tauri/capabilities/extra.toml',
+            text: 'identifier = "extra"\npermissions = ["fs:default"]\n',
+        };
+        expect(checks(checkCapabilities([toml], allowed))).toEqual([
+            'capability-budget',
+        ]);
+    });
+
+    it('reads capabilities inlined in a Tauri config', () => {
+        const conf = (capabilities: unknown[]): SourceFile => ({
+            path: 'src-tauri/tauri.windows.conf.json',
+            text: JSON.stringify({ app: { security: { capabilities } } }),
+        });
+        expect(checkCapabilities([conf(['default'])], allowed)).toEqual([]);
+        expect(
+            checkCapabilities(
+                [conf([{ identifier: 'x', permissions: ['fs:default'] }])],
+                allowed,
+            ).map((f) => f.message),
+        ).toEqual([expect.stringContaining('fs:default')]);
+    });
+});
+
+describe('readRepository', () => {
+    it('skips build output by path, not by a directory name met anywhere', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'invariants-'));
+        try {
+            for (const path of ['src/icons', 'src-tauri/icons']) {
+                await mkdir(join(dir, path), { recursive: true });
+                await writeFile(join(dir, path, 'x.ts'), '');
+            }
+            const paths = (await readRepository(dir)).map(({ path }) => path);
+            expect(paths).toEqual(['src/icons/x.ts']);
+        } finally {
+            await rm(dir, { recursive: true, force: true });
+        }
+    });
 });
 
 describe('the repository', async () => {
@@ -203,7 +403,7 @@ describe('the repository', async () => {
         const failures = [
             ...checkCommandRegistration(files, read('src-tauri/src/lib.rs')),
             ...checkHostBudget(files, ALLOWED_HOSTS),
-            ...checkCapabilities(capabilities, ALLOWED_PERMISSIONS),
+            ...checkCapabilities(files, ALLOWED_PERMISSIONS),
         ].map(({ check, file, message }) => `${file} [${check}] ${message}`);
         expect(failures).toEqual([]);
     });
