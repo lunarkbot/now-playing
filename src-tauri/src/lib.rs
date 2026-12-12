@@ -1,5 +1,12 @@
 //! Now Playing: shows the music playing on this PC in the user's Telegram status.
 
+pub mod media;
+pub mod profile;
+pub mod state;
+pub mod telegram;
+pub mod token;
+pub mod updates;
+
 /// Builds the Tauri application and runs its event loop until the app exits.
 pub fn run() {
     #[expect(

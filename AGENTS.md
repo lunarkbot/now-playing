@@ -107,7 +107,8 @@ now-playing/
 ├── rust-toolchain.toml, rustfmt.toml, clippy.toml
 ├── index.html
 ├── src/                      ← frontend (React + TypeScript)
-├── src-tauri/                ← backend (Rust): Cargo.toml, tauri.conf.json, capabilities/, src/
+├── src-tauri/                ← backend (Rust): Cargo.toml, tauri.conf.json, capabilities/, src/,
+│                               examples/debug.rs (debug CLI, `just debug`)
 └── tools/invariants/         ← repository checks, run by Vitest
 ```
 

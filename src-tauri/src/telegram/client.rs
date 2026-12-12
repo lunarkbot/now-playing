@@ -1,0 +1,312 @@
+//! The Bot API client: the four methods the app calls, over HTTPS to `api.telegram.org`.
+
+use std::time::Duration;
+
+use serde::de::{DeserializeOwned, Error as _};
+use serde::{Deserialize, Serialize};
+
+use super::types::{ChatFullInfo, EmojiStatus, Update, UserId};
+use crate::token::BotToken;
+
+const API_ORIGIN: &str = "https://api.telegram.org";
+
+/// How long a call other than a long poll may take.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Extra time a long poll gets past the poll timeout Telegram is asked to hold the request for.
+const LONG_POLL_GRACE: Duration = Duration::from_secs(10);
+
+/// The update types the app asks for; Telegram remembers the list between calls.
+const ALLOWED_UPDATES: [&str; 2] = ["message", "business_connection"];
+
+/// A failed Bot API call.
+#[derive(Debug, thiserror::Error)]
+pub enum TelegramError {
+    /// The HTTP client could not be set up.
+    #[error("could not set up the HTTP client: {0}")]
+    Client(reqwest::Error),
+    /// The request did not reach Telegram or no answer came back.
+    #[error("could not reach the Telegram Bot API: {0}")]
+    Transport(reqwest::Error),
+    /// Telegram answered with something that is not a Bot API response.
+    #[error("the Telegram Bot API sent an answer that could not be read: {0}")]
+    Malformed(serde_json::Error),
+    /// Telegram refused the call.
+    #[error("Telegram refused `{method}`: {description} (error {code})")]
+    Api {
+        /// The Bot API method that was called.
+        method: &'static str,
+        /// The error code, close to an HTTP status: 401 for a revoked token, 429 when rate limited.
+        code: i32,
+        /// Telegram's explanation.
+        description: String,
+        /// Seconds to wait before retrying, when rate limited.
+        retry_after: Option<u64>,
+    },
+}
+
+impl TelegramError {
+    // The request URL contains the bot token, and reqwest puts the URL into its errors.
+    fn transport(error: reqwest::Error) -> Self {
+        Self::Transport(error.without_url())
+    }
+}
+
+/// A client for the user's own bot.
+pub struct Bot {
+    http: reqwest::Client,
+    /// `https://api.telegram.org/bot<token>`: a secret, never logged or shown.
+    base: String,
+}
+
+impl Bot {
+    /// Creates a client that calls the Bot API as the bot the token belongs to.
+    ///
+    /// # Errors
+    ///
+    /// [`TelegramError::Client`] if the HTTP client cannot be set up, such as when the
+    /// system TLS backend fails to load.
+    pub fn new(token: &BotToken) -> Result<Self, TelegramError> {
+        Self::with_base(format!("{API_ORIGIN}/bot{}", token.expose()))
+    }
+
+    fn with_base(base: String) -> Result<Self, TelegramError> {
+        let http = reqwest::Client::builder()
+            .build()
+            .map_err(TelegramError::Client)?;
+        Ok(Self { http, base })
+    }
+
+    /// Fetches the updates after `offset`, waiting up to `timeout` for one to arrive.
+    ///
+    /// # Errors
+    ///
+    /// A [`TelegramError`] if the call fails; a 409 [`TelegramError::Api`] means another
+    /// instance is polling the same bot.
+    pub async fn get_updates(
+        &self,
+        offset: Option<i64>,
+        timeout: Duration,
+    ) -> Result<Vec<Update>, TelegramError> {
+        #[derive(Serialize)]
+        struct Params {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            offset: Option<i64>,
+            timeout: u64,
+            allowed_updates: [&'static str; 2],
+        }
+        let params = Params {
+            offset,
+            timeout: timeout.as_secs(),
+            allowed_updates: ALLOWED_UPDATES,
+        };
+        self.call("getUpdates", &params, timeout + LONG_POLL_GRACE)
+            .await
+    }
+
+    /// Reads the user's profile: bio and emoji status.
+    ///
+    /// # Errors
+    ///
+    /// A [`TelegramError`] if the call fails, such as when the user never started the bot.
+    pub async fn get_chat(&self, user: UserId) -> Result<ChatFullInfo, TelegramError> {
+        #[derive(Serialize)]
+        struct Params {
+            chat_id: UserId,
+        }
+        self.call("getChat", &Params { chat_id: user }, REQUEST_TIMEOUT)
+            .await
+    }
+
+    /// Sets the bio of the Business account, or clears it with `None`.
+    ///
+    /// # Errors
+    ///
+    /// A [`TelegramError`] if the call fails, such as when the connection lacks the right
+    /// to edit the bio.
+    pub async fn set_business_account_bio(
+        &self,
+        connection_id: &str,
+        bio: Option<&str>,
+    ) -> Result<(), TelegramError> {
+        #[derive(Serialize)]
+        struct Params<'a> {
+            business_connection_id: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            bio: Option<&'a str>,
+        }
+        let params = Params {
+            business_connection_id: connection_id,
+            bio,
+        };
+        self.call::<_, bool>("setBusinessAccountBio", &params, REQUEST_TIMEOUT)
+            .await
+            .map(drop)
+    }
+
+    /// Sets the user's emoji status, or clears it with `None`.
+    ///
+    /// # Errors
+    ///
+    /// A [`TelegramError`] if the call fails, such as when the user has not granted the bot
+    /// access to the emoji status.
+    pub async fn set_user_emoji_status(
+        &self,
+        user: UserId,
+        status: Option<&EmojiStatus>,
+    ) -> Result<(), TelegramError> {
+        #[derive(Serialize)]
+        struct Params<'a> {
+            user_id: UserId,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            emoji_status_custom_emoji_id: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            emoji_status_expiration_date: Option<i64>,
+        }
+        let params = Params {
+            user_id: user,
+            emoji_status_custom_emoji_id: status.map(|s| s.custom_emoji_id.as_str()),
+            emoji_status_expiration_date: status.and_then(|s| s.expires_at),
+        };
+        self.call::<_, bool>("setUserEmojiStatus", &params, REQUEST_TIMEOUT)
+            .await
+            .map(drop)
+    }
+
+    async fn call<P: Serialize, R: DeserializeOwned>(
+        &self,
+        method: &'static str,
+        params: &P,
+        timeout: Duration,
+    ) -> Result<R, TelegramError> {
+        let response = self
+            .http
+            .post(format!("{}/{method}", self.base))
+            .json(params)
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(TelegramError::transport)?;
+        // A refused call comes with a 4xx status and its reason in the body: read the
+        // body whatever the status is.
+        let body = response.bytes().await.map_err(TelegramError::transport)?;
+        parse_response(method, &body)
+    }
+}
+
+#[derive(Deserialize)]
+struct Envelope<R> {
+    ok: bool,
+    result: Option<R>,
+    error_code: Option<i32>,
+    description: Option<String>,
+    parameters: Option<ResponseParameters>,
+}
+
+#[derive(Deserialize)]
+struct ResponseParameters {
+    retry_after: Option<u64>,
+}
+
+fn parse_response<R: DeserializeOwned>(
+    method: &'static str,
+    body: &[u8],
+) -> Result<R, TelegramError> {
+    let envelope: Envelope<R> = serde_json::from_slice(body).map_err(TelegramError::Malformed)?;
+    if envelope.ok {
+        return envelope.result.ok_or_else(|| {
+            TelegramError::Malformed(serde_json::Error::custom(
+                "`ok` is true but `result` is missing",
+            ))
+        });
+    }
+    Err(TelegramError::Api {
+        method,
+        code: envelope.error_code.unwrap_or_default(),
+        description: envelope
+            .description
+            .unwrap_or_else(|| "no description given".to_owned()),
+        retry_after: envelope.parameters.and_then(|p| p.retry_after),
+    })
+}
+
+//region Unit Tests
+#[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "tests fail loudly on a bad fixture"
+)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn successful_response_yields_result() {
+        let result: bool =
+            parse_response("setBusinessAccountBio", br#"{"ok":true,"result":true}"#).unwrap();
+        assert!(result);
+    }
+
+    #[test]
+    fn refusal_maps_to_api_error_with_retry_after() {
+        let error = parse_response::<bool>(
+            "getUpdates",
+            br#"{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 5","parameters":{"retry_after":5}}"#,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                TelegramError::Api {
+                    method: "getUpdates",
+                    code: 429,
+                    description,
+                    retry_after: Some(5),
+                } if description == "Too Many Requests: retry after 5"
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn refusal_without_details_still_maps_to_api_error() {
+        let error = parse_response::<bool>("getChat", br#"{"ok":false}"#).unwrap_err();
+        assert!(matches!(
+            error,
+            TelegramError::Api {
+                code: 0,
+                retry_after: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn ok_without_result_is_malformed() {
+        let error = parse_response::<bool>("getChat", br#"{"ok":true}"#).unwrap_err();
+        assert!(matches!(error, TelegramError::Malformed(_)));
+    }
+
+    #[test]
+    fn result_of_the_wrong_shape_is_malformed() {
+        let error = parse_response::<Vec<Update>>("getUpdates", br#"{"ok":true,"result":{"x":1}}"#)
+            .unwrap_err();
+        assert!(matches!(error, TelegramError::Malformed(_)));
+    }
+
+    #[test]
+    fn non_json_body_is_malformed() {
+        let error = parse_response::<bool>("getChat", b"<html>Bad Gateway</html>").unwrap_err();
+        assert!(matches!(error, TelegramError::Malformed(_)));
+    }
+
+    #[tokio::test]
+    async fn transport_error_does_not_reveal_the_token() {
+        // Port 1 on loopback refuses the connection without leaving the machine.
+        let bot = Bot::with_base("http://127.0.0.1:1/bot123456:SECRET-token".to_owned()).unwrap();
+        let error = bot.get_chat(UserId(1)).await.unwrap_err();
+        assert!(matches!(error, TelegramError::Transport(_)));
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains("SECRET-token"), "token leaked: {shown}");
+    }
+}
+//endregion

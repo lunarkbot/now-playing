@@ -7,6 +7,10 @@
  */
 export const ALLOWED_HOSTS: ReadonlyMap<string, string> = new Map([
     [
+        'api.telegram.org',
+        "The Telegram Bot API, called with the user's own bot token: the one host the app sends data to",
+    ],
+    [
         'localhost',
         'Vite dev server behind `tauri dev` (devUrl); the packaged app loads its bundled files',
     ],

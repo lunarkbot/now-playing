@@ -70,6 +70,10 @@ icons:
 dev:
     pnpm exec tauri dev
 
+# Debug CLI over the core, against a real player and bot: `just debug sessions`. `just debug` lists the commands.
+debug *args:
+    cargo run --quiet --manifest-path {{cargo_manifest}} --example debug -- {{args}}
+
 # Release build with the installer.
 build:
     pnpm exec tauri build
