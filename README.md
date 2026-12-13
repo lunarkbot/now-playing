@@ -31,6 +31,8 @@ just ci      # every check the pre-commit hook and CI run
 3. `just debug bind`: send `/start` to your bot and confirm it is you, then connect the bot in Telegram > Settings > Telegram Business > Chatbots with the right to edit the bio.
 4. `just debug set-bio Hello` changes your bio; `just debug restore` puts your own back.
 
+`just` hands the arguments to PowerShell, which acts on `|`, expands `%VAR%` and drops `"`. For text with those, call the CLI directly: `cargo run --manifest-path src-tauri/Cargo.toml --example debug -- set-bio "A | B"`.
+
 The state lives in `%APPDATA%\dev.lunarkbot.now-playing\state.json`. Stop the app before running `bind`: two programs polling the same bot make Telegram refuse one of them.
 
 Contributor and agent rules: [AGENTS.md](AGENTS.md).

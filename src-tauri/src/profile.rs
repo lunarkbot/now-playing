@@ -269,7 +269,7 @@ fn writable_link(state: &State) -> Result<&BusinessLink, ProfileError> {
 mod tests {
     use super::*;
     use crate::state::Owner;
-    use crate::telegram::fake_api;
+    use crate::telegram::{CustomEmojiId, fake_api};
 
     const GET_CHAT: (&str, &str) = (
         "getChat",
@@ -400,7 +400,7 @@ mod tests {
         let file = writable("refused-status");
         let mut state = ready();
         let status = EmojiStatus {
-            custom_emoji_id: "222".to_owned(),
+            custom_emoji_id: CustomEmojiId::parse("222").unwrap(),
             expires_at: None,
         };
         let result = set_emoji_status(&api.bot, &file, &mut state, &status).await;
@@ -451,7 +451,7 @@ mod tests {
 
     fn status(expires_at: Option<i64>) -> EmojiStatus {
         EmojiStatus {
-            custom_emoji_id: "5368324170671202286".to_owned(),
+            custom_emoji_id: CustomEmojiId::parse("5368324170671202286").unwrap(),
             expires_at,
         }
     }

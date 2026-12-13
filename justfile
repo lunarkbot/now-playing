@@ -71,7 +71,8 @@ dev:
     pnpm exec tauri dev
 
 # Debug CLI over the core, against a real player and bot: `just debug sessions`. `just debug` lists the commands.
-# `--%` stops PowerShell from parsing the arguments: `(Remix)` or `#1` in a bio are text.
+# `--%` keeps `(Remix)` or `#1` in a bio as text, but PowerShell still acts on `|`, expands
+# `%VAR%` and drops `"`. For such text, run `cargo run --example debug -- …` directly.
 debug *args:
     cargo run --quiet --manifest-path {{cargo_manifest}} --example debug --% -- {{args}}
 

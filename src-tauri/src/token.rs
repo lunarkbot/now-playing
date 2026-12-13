@@ -2,11 +2,16 @@
 
 use std::fmt;
 
+use crate::telegram::UserId;
+
 /// A bot token as BotFather issues it: `<bot id>:<secret>`.
 ///
 /// Never logged or shown: `Debug` prints a placeholder and there is no `Display`.
 #[derive(Clone, PartialEq, Eq)]
-pub struct BotToken(String);
+pub struct BotToken {
+    text: String,
+    bot: UserId,
+}
 
 /// A token that is not shaped like a bot token, or that the Credential Manager would not keep.
 #[derive(Debug, thiserror::Error)]
@@ -36,21 +41,35 @@ impl BotToken {
         let (id, secret) = token.split_once(':').ok_or(TokenError::Malformed)?;
         // The token becomes part of the request path: anything outside this set could
         // redirect the request.
-        let well_formed = !id.is_empty()
-            && id.bytes().all(|b| b.is_ascii_digit())
-            && !secret.is_empty()
+        let bot = id
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| id.parse::<i64>().ok())
+            .flatten()
+            .filter(|&n| n > 0)
+            .ok_or(TokenError::Malformed)?;
+        let well_formed = !secret.is_empty()
             && secret
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
         if well_formed {
-            Ok(Self(token.to_owned()))
+            Ok(Self {
+                text: token.to_owned(),
+                bot: UserId(bot),
+            })
         } else {
             Err(TokenError::Malformed)
         }
     }
 
+    /// The bot the token belongs to: the number before the colon.
+    #[must_use]
+    pub fn bot(&self) -> UserId {
+        self.bot
+    }
+
     pub(crate) fn expose(&self) -> &str {
-        &self.0
+        &self.text
     }
 }
 
@@ -110,7 +129,7 @@ mod keyring {
         ///
         /// [`TokenError::Keyring`] if the Credential Manager fails.
         pub fn store(&self) -> Result<(), TokenError> {
-            Ok(entry()?.set_password(&self.0)?)
+            Ok(entry()?.set_password(&self.text)?)
         }
     }
 }
@@ -128,6 +147,7 @@ mod tests {
     fn parses_a_token_and_trims_the_paste() {
         let token = BotToken::parse("  123456:AAH-x_9Z\r\n").unwrap();
         assert_eq!(token.expose(), "123456:AAH-x_9Z");
+        assert_eq!(token.bot(), UserId(123_456));
     }
 
     #[test]
@@ -142,6 +162,8 @@ mod tests {
             "123456:sec?ret",
             "123456:sec ret",
             "123456:se:cret",
+            "0:secret",
+            "99999999999999999999:secret",
         ] {
             assert!(
                 matches!(BotToken::parse(text), Err(TokenError::Malformed)),

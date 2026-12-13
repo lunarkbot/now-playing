@@ -123,7 +123,7 @@ pub struct ChatFullInfo {
     /// The bio; absent when empty.
     pub bio: Option<String>,
     /// The custom emoji of the emoji status; absent when no status is set.
-    pub emoji_status_custom_emoji_id: Option<String>,
+    pub emoji_status_custom_emoji_id: Option<CustomEmojiId>,
     /// When the emoji status expires, in Unix seconds; absent when it does not.
     pub emoji_status_expiration_date: Option<i64>,
 }
@@ -141,11 +141,60 @@ impl ChatFullInfo {
     }
 }
 
+/// The id of a custom emoji: a positive 64-bit number, written in decimal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct CustomEmojiId(String);
+
+/// Text that is not a custom emoji id.
+#[derive(Debug, thiserror::Error)]
+#[error("a custom emoji id is a positive number, such as 5368324170671202286")]
+pub struct InvalidCustomEmojiId;
+
+impl CustomEmojiId {
+    /// Parses an id, ignoring the whitespace around it that a paste often brings.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidCustomEmojiId`] if the text is not a positive decimal number that fits 64 bits.
+    pub fn parse(text: &str) -> Result<Self, InvalidCustomEmojiId> {
+        let id = text.trim();
+        // Telegram reads a malformed id as 0 and clears the status, answering success.
+        let valid =
+            id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<i64>().is_ok_and(|n| n > 0);
+        if valid {
+            Ok(Self(id.to_owned()))
+        } else {
+            Err(InvalidCustomEmojiId)
+        }
+    }
+
+    /// The id as Telegram takes it.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for CustomEmojiId {
+    type Error = InvalidCustomEmojiId;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::parse(&text)
+    }
+}
+
+impl From<CustomEmojiId> for String {
+    fn from(id: CustomEmojiId) -> Self {
+        id.0
+    }
+}
+
 /// An emoji status: a custom emoji next to the user's name, optionally until a set time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmojiStatus {
     /// The custom emoji id.
-    pub custom_emoji_id: String,
+    pub custom_emoji_id: CustomEmojiId,
     /// When the status expires, in Unix seconds; `None` keeps it until changed.
     pub expires_at: Option<i64>,
 }
@@ -226,10 +275,30 @@ mod tests {
         assert_eq!(
             info.emoji_status(),
             Some(EmojiStatus {
-                custom_emoji_id: "5368324170671202286".to_owned(),
+                custom_emoji_id: CustomEmojiId::parse("5368324170671202286").unwrap(),
                 expires_at: Some(1_700_000_600),
             })
         );
+    }
+
+    #[test]
+    fn custom_emoji_id_is_a_positive_number() {
+        assert_eq!(
+            CustomEmojiId::parse(" 5368324170671202286\n")
+                .unwrap()
+                .as_str(),
+            "5368324170671202286"
+        );
+        for text in ["", "0", "-5", "+5", "🎧", "12a", "99999999999999999999"] {
+            assert!(CustomEmojiId::parse(text).is_err(), "accepted {text:?}");
+        }
+    }
+
+    #[test]
+    fn malformed_custom_emoji_id_is_refused_when_read() {
+        let result =
+            serde_json::from_str::<EmojiStatus>(r#"{"custom_emoji_id":"🎧","expires_at":null}"#);
+        assert!(result.is_err());
     }
 
     #[test]

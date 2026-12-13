@@ -17,6 +17,8 @@ const FILE_NAME: &str = "state.json";
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
+    /// The bot the owner, the Business connection and the offset below belong to.
+    pub bot: Option<UserId>,
     /// The Telegram user the bot works for; `None` until the user confirms one.
     pub owner: Option<Owner>,
     /// The owner's Business connection to the bot, as last reported.
@@ -27,6 +29,27 @@ pub struct State {
     pub original_bio: Option<OriginalBio>,
     /// Present while the app's emoji status is set: the status to put back.
     pub original_emoji_status: Option<OriginalEmojiStatus>,
+}
+
+impl State {
+    /// Ties the state to `bot`. Another bot than before drops what belonged to the old one:
+    /// the owner binding, the Business connection and the update offset, since update ids are
+    /// counted per bot. The user's own saved bio and status stay, to be restored. Returns
+    /// whether anything was dropped.
+    pub fn use_bot(&mut self, bot: UserId) -> bool {
+        if self.bot == Some(bot) {
+            return false;
+        }
+        let dropped =
+            self.owner.is_some() || self.business.is_some() || self.update_offset.is_some();
+        *self = Self {
+            bot: Some(bot),
+            original_bio: self.original_bio.take(),
+            original_emoji_status: self.original_emoji_status.take(),
+            ..Self::default()
+        };
+        dropped
+    }
 }
 
 /// The Telegram user the bot works for.
@@ -191,6 +214,7 @@ impl StateFile {
 )]
 mod tests {
     use super::*;
+    use crate::telegram::CustomEmojiId;
 
     /// A state file in a fresh folder of its own under the system temp dir.
     fn scratch(name: &str) -> StateFile {
@@ -203,6 +227,7 @@ mod tests {
 
     fn sample() -> State {
         State {
+            bot: Some(UserId(7)),
             owner: Some(Owner {
                 id: UserId(42),
                 name: "Ada (@ada)".to_owned(),
@@ -216,11 +241,40 @@ mod tests {
             original_bio: Some(OriginalBio { bio: None }),
             original_emoji_status: Some(OriginalEmojiStatus {
                 status: Some(EmojiStatus {
-                    custom_emoji_id: "123".to_owned(),
+                    custom_emoji_id: CustomEmojiId::parse("123").unwrap(),
                     expires_at: Some(1_700_000_000),
                 }),
             }),
         }
+    }
+
+    #[test]
+    fn another_bot_drops_what_belonged_to_the_old_one() {
+        let mut state = sample();
+        assert!(state.use_bot(UserId(8)));
+        assert_eq!(state.bot, Some(UserId(8)));
+        assert_eq!(
+            (state.owner.as_ref(), state.business.as_ref()),
+            (None, None)
+        );
+        assert_eq!(state.update_offset, None);
+        let kept = sample();
+        assert_eq!(state.original_bio, kept.original_bio);
+        assert_eq!(state.original_emoji_status, kept.original_emoji_status);
+    }
+
+    #[test]
+    fn same_bot_keeps_everything() {
+        let mut state = sample();
+        assert!(!state.use_bot(UserId(7)));
+        assert_eq!(state, sample());
+    }
+
+    #[test]
+    fn first_bot_on_an_empty_state_drops_nothing() {
+        let mut state = State::default();
+        assert!(!state.use_bot(UserId(7)));
+        assert_eq!(state.bot, Some(UserId(7)));
     }
 
     #[test]

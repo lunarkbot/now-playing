@@ -9,7 +9,7 @@ use now_playing_lib::media::smtc::{MediaError, Smtc};
 use now_playing_lib::media::{AllowList, now_playing};
 use now_playing_lib::profile::{self, ProfileError};
 use now_playing_lib::state::{State, StateError, StateFile};
-use now_playing_lib::telegram::{Bot, EmojiStatus, TelegramError};
+use now_playing_lib::telegram::{Bot, CustomEmojiId, EmojiStatus, TelegramError};
 use now_playing_lib::token::{BotToken, TokenError};
 use now_playing_lib::updates::{self, Event};
 
@@ -133,37 +133,21 @@ fn token() -> Result<(), CliError> {
     io::stdout().flush()?;
     let mut line = String::new();
     io::stdin().lock().read_line(&mut line)?;
-    BotToken::parse(&line)?.store()?;
+    let token = BotToken::parse(&line)?;
+    token.store()?;
     println!("Stored in Windows Credential Manager.");
+    open(&token)?;
     Ok(())
 }
 
 async fn bind() -> Result<(), CliError> {
-    let bot = bot()?;
-    let file = StateFile::in_app_data()?;
-    let mut state = file.load()?;
+    let (bot, file, mut state) = session()?;
     println!("Polling the bot. Ctrl+C to stop.");
+    // Updates waiting since the last run come first, so a reconnected or changed Business
+    // connection is read before the state is judged ready.
+    let mut wait = Duration::ZERO;
     loop {
-        if let Some(owner) = &state.owner {
-            match &state.business {
-                Some(link) if link.is_enabled && link.can_edit_bio => {
-                    println!(
-                        "Ready: owner {} ({}), Business connection {}.",
-                        owner.name, owner.id, link.connection_id
-                    );
-                    return Ok(());
-                }
-                _ => println!(
-                    "Owner {}: waiting for a Business connection with the right to edit the bio \
-                     (Telegram > Settings > Telegram Business > Chatbots).",
-                    owner.name
-                ),
-            }
-        } else {
-            println!("No owner: send /start to the bot from your own account.");
-        }
-
-        for update in bot.get_updates(state.update_offset, LONG_POLL).await? {
+        for update in bot.get_updates(state.update_offset, wait).await? {
             match updates::apply(&mut state, update) {
                 Some(Event::OwnerCandidate(user)) => {
                     if confirm(&format!(
@@ -185,12 +169,33 @@ async fn bind() -> Result<(), CliError> {
             }
         }
         file.save(&state)?;
+        wait = LONG_POLL;
+
+        if let Some(owner) = &state.owner {
+            match &state.business {
+                Some(link) if link.is_enabled && link.can_edit_bio => {
+                    println!(
+                        "Ready: owner {} ({}), Business connection {}.",
+                        owner.name, owner.id, link.connection_id
+                    );
+                    return Ok(());
+                }
+                _ => println!(
+                    "Owner {}: waiting for a Business connection with the right to edit the bio \
+                     (Telegram > Settings > Telegram Business > Chatbots).",
+                    owner.name
+                ),
+            }
+        } else {
+            println!("No owner: send /start to the bot from your own account.");
+        }
     }
 }
 
 fn status() -> Result<(), CliError> {
     let file = StateFile::in_app_data()?;
     let State {
+        bot,
         owner,
         business,
         update_offset,
@@ -199,6 +204,7 @@ fn status() -> Result<(), CliError> {
     } = file.load()?;
     println!("state file:      {}", file.path().display());
     println!("token stored:    {}", BotToken::load()?.is_some());
+    println!("bot:             {bot:?}");
     println!("owner:           {owner:?}");
     println!("business:        {business:?}");
     println!("update offset:   {update_offset:?}");
@@ -208,9 +214,7 @@ fn status() -> Result<(), CliError> {
 }
 
 async fn set_bio(text: &str) -> Result<(), CliError> {
-    let bot = bot()?;
-    let file = StateFile::in_app_data()?;
-    let mut state = file.load()?;
+    let (bot, file, mut state) = session()?;
     profile::set_bio(&bot, &file, &mut state, text).await?;
     println!("Bio set. `just debug restore` puts yours back.");
     Ok(())
@@ -221,15 +225,17 @@ async fn set_status(emoji_id: &str, minutes: &str) -> Result<(), CliError> {
         minutes.parse().ok().filter(|&m| m > 0).ok_or_else(|| {
             CliError::Usage(format!("not a positive number of minutes: {minutes}"))
         })?;
-    if emoji_id.trim().is_empty() {
-        return Err(CliError::Usage("the custom emoji id is empty".to_owned()));
+    let custom_emoji_id =
+        CustomEmojiId::parse(emoji_id).map_err(|error| CliError::Usage(error.to_string()))?;
+    let expires_at = profile::unix_now().saturating_add(i64::from(minutes) * 60);
+    // Telegram reads dates as 32-bit numbers.
+    if expires_at > i64::from(i32::MAX) {
+        return Err(CliError::Usage(format!("too many minutes: {minutes}")));
     }
-    let bot = bot()?;
-    let file = StateFile::in_app_data()?;
-    let mut state = file.load()?;
+    let (bot, file, mut state) = session()?;
     let status = EmojiStatus {
-        custom_emoji_id: emoji_id.to_owned(),
-        expires_at: Some(profile::unix_now().saturating_add(i64::from(minutes) * 60)),
+        custom_emoji_id,
+        expires_at: Some(expires_at),
     };
     profile::set_emoji_status(&bot, &file, &mut state, &status).await?;
     println!("Emoji status set. `just debug restore` puts yours back.");
@@ -237,9 +243,7 @@ async fn set_status(emoji_id: &str, minutes: &str) -> Result<(), CliError> {
 }
 
 async fn restore() -> Result<(), CliError> {
-    let bot = bot()?;
-    let file = StateFile::in_app_data()?;
-    let mut state = file.load()?;
+    let (bot, file, mut state) = session()?;
     let restored = profile::restore(&bot, &file, &mut state).await?;
     println!(
         "Restored: bio {}, emoji status {}.",
@@ -248,9 +252,25 @@ async fn restore() -> Result<(), CliError> {
     Ok(())
 }
 
-fn bot() -> Result<Bot, CliError> {
+/// The stored bot and the state, tied to that bot.
+fn session() -> Result<(Bot, StateFile, State), CliError> {
     let token = BotToken::load()?.ok_or(CliError::NoToken)?;
-    Ok(Bot::new(&token)?)
+    let (file, state) = open(&token)?;
+    Ok((Bot::new(&token)?, file, state))
+}
+
+/// Loads the state and ties it to the token's bot, saying so when that drops anything.
+fn open(token: &BotToken) -> Result<(StateFile, State), CliError> {
+    let file = StateFile::in_app_data()?;
+    let mut state = file.load()?;
+    let previous = state.bot;
+    if state.use_bot(token.bot()) {
+        println!("The bot changed: its owner binding, Business connection and offset were reset.");
+    }
+    if state.bot != previous {
+        file.save(&state)?;
+    }
+    Ok((file, state))
 }
 
 fn confirm(question: &str) -> Result<bool, CliError> {
