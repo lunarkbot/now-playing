@@ -23,6 +23,13 @@ export interface ShownTrack {
     readonly player: string;
 }
 
+/** The app's emoji status and when it expires unless set again. */
+export interface ShownEmojiStatus {
+    readonly customEmojiId: string;
+    /** In Unix seconds. */
+    readonly expiresAt: number;
+}
+
 /** An allowed player and what it is doing. */
 export interface Player {
     readonly name: string;
@@ -42,6 +49,8 @@ export interface Snapshot {
     readonly track: ShownTrack | null;
     /** The text in the bio, while broadcasting. */
     readonly bio: string | null;
+    /** The app's emoji status, while broadcasting with one set. */
+    readonly emojiStatus: ShownEmojiStatus | null;
     readonly players: readonly Player[];
 }
 
@@ -72,6 +81,22 @@ function parseTrack(value: unknown): ShownTrack | null | Error {
         return new Error('track needs string title, artist and player');
     }
     return { title, artist, player };
+}
+
+function parseEmojiStatus(value: unknown): ShownEmojiStatus | null | Error {
+    if (value === null) {
+        return null;
+    }
+    if (!isRecord(value)) {
+        return new Error('emojiStatus is neither an object nor null');
+    }
+    const { customEmojiId, expiresAt } = value;
+    if (typeof customEmojiId !== 'string' || typeof expiresAt !== 'number') {
+        return new Error(
+            'emojiStatus needs a string customEmojiId and a numeric expiresAt',
+        );
+    }
+    return { customEmojiId, expiresAt };
 }
 
 function parsePlayer(value: unknown, index: number): Player | Error {
@@ -117,6 +142,10 @@ export function parseSnapshot(value: unknown): Snapshot | Error {
     if (bio !== null && typeof bio !== 'string') {
         return new Error('bio is neither a string nor null');
     }
+    const emojiStatus = parseEmojiStatus(value['emojiStatus']);
+    if (emojiStatus instanceof Error) {
+        return emojiStatus;
+    }
     const rawPlayers = value['players'];
     if (!Array.isArray(rawPlayers)) {
         return new Error('players is not an array');
@@ -129,5 +158,14 @@ export function parseSnapshot(value: unknown): Snapshot | Error {
         }
         players.push(player);
     }
-    return { status, paused, restored, problem, track, bio, players };
+    return {
+        status,
+        paused,
+        restored,
+        problem,
+        track,
+        bio,
+        emojiStatus,
+        players,
+    };
 }

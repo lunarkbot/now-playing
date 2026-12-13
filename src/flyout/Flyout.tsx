@@ -9,6 +9,7 @@ import {
     Power,
     RotateCw,
     SlidersHorizontal,
+    Smile,
 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 
@@ -21,6 +22,7 @@ import { copyText } from './copyText.ts';
 import type {
     Player,
     Problem,
+    ShownEmojiStatus,
     ShownTrack,
     Snapshot,
     Status,
@@ -154,6 +156,7 @@ function Body({ snapshot }: { snapshot: Snapshot }) {
                 <TrackCard
                     track={snapshot.track}
                     bio={snapshot.bio}
+                    emojiStatus={snapshot.emojiStatus}
                     note={
                         failing
                             ? problem !== null && PROBLEMS[problem].unreachable
@@ -217,10 +220,12 @@ function ProblemAlert({ problem }: { problem: Problem }) {
 function TrackCard({
     track,
     bio,
+    emojiStatus,
     note,
 }: {
     track: ShownTrack;
     bio: string | null;
+    emojiStatus: ShownEmojiStatus | null;
     /** The line under the track when nothing is broadcast. */
     note: 'restored' | 'unreachable' | null;
 }) {
@@ -231,6 +236,9 @@ function TrackCard({
                 <CopyButton text={copyText(track)} />
             </div>
             {bio !== null && <BioPreview bio={bio} />}
+            {bio !== null && emojiStatus !== null && (
+                <EmojiStatusLine status={emojiStatus} />
+            )}
             {bio === null && note === 'restored' && (
                 <Note icon={<Check className="size-3.5 shrink-0" />}>
                     Your own bio and emoji status are back in place.
@@ -356,6 +364,30 @@ function BioPreview({ bio }: { bio: string }) {
             <div className="rounded-[6px] bg-secondary px-2.5 py-[7px] leading-[18px] wrap-break-word">
                 {bio}
             </div>
+        </div>
+    );
+}
+
+/** The app's emoji status and the time it lasts until; the app sets it again before then. */
+function EmojiStatusLine({ status }: { status: ShownEmojiStatus }) {
+    const until = new Date(status.expiresAt * 1000).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+    });
+    return (
+        <div className="flex items-center justify-between text-xs text-muted-foreground">
+            <span>Emoji status</span>
+            <span className="flex items-center gap-1.5">
+                <span
+                    title={status.customEmojiId}
+                    className="flex size-[22px] items-center justify-center rounded-[5px] bg-primary-subtle text-primary-subtle-foreground"
+                >
+                    <Smile className="size-3.5" />
+                </span>
+                <span className="text-foreground tabular-nums">
+                    until {until}
+                </span>
+            </span>
         </div>
     );
 }

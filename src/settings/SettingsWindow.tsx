@@ -3,6 +3,7 @@ import { type ReactNode, useState } from 'react';
 import { SegmentedControl } from '@/components/ui/segmented-control.tsx';
 import { Switch } from '@/components/ui/switch.tsx';
 
+import { EmojiStatus } from './EmojiStatus.tsx';
 import { Row, Section } from './layout.tsx';
 
 import {
@@ -14,11 +15,12 @@ import {
 import { Sources } from './Sources.tsx';
 import { saveSettings } from './useSettings.ts';
 
-type Page = 'general' | 'sources';
+type Page = 'general' | 'sources' | 'emoji';
 
 const PAGES: readonly { page: Page; label: string }[] = [
     { page: 'general', label: 'General' },
     { page: 'sources', label: 'Sources' },
+    { page: 'emoji', label: 'Emoji status' },
 ];
 
 const THEMES: readonly { value: Theme; label: string }[] = [
@@ -55,11 +57,9 @@ export function SettingsWindow({ settings }: { settings: Settings }) {
                 ))}
             </nav>
             <main className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto border-t border-border bg-layer px-8 pt-7 pb-8">
-                {page === 'general' ? (
-                    <General settings={settings} />
-                ) : (
-                    <Sources settings={settings} />
-                )}
+                {page === 'general' && <General settings={settings} />}
+                {page === 'sources' && <Sources settings={settings} />}
+                {page === 'emoji' && <EmojiStatus settings={settings} />}
             </main>
         </div>
     );

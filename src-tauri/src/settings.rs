@@ -10,6 +10,7 @@ use tokio::sync::watch;
 
 use crate::media::{AllowList, is_browser};
 use crate::state::{StateError, app_data_dir, load_json, save_json};
+use crate::telegram::{CustomEmojiId, InvalidCustomEmojiId};
 
 const FILE_NAME: &str = "settings.json";
 
@@ -19,6 +20,12 @@ pub const DEFAULT_BIO_PREFIX: &str = "🎧";
 /// The longest bio prefix, in the UTF-16 code units Telegram counts a bio in: every unit it
 /// takes is one the track cannot use.
 pub const BIO_PREFIX_LIMIT: usize = 16;
+
+/// The minutes the user may pick between two emoji in [`EmojiMode::EveryN`].
+pub const EMOJI_INTERVALS: [u32; 5] = [5, 10, 15, 30, 60];
+
+/// The minutes between two emoji until the user picks others.
+const DEFAULT_EMOJI_INTERVAL: u32 = 10;
 
 /// The app's color scheme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -58,6 +65,29 @@ impl EditCheck {
     }
 }
 
+/// How the emoji status is chosen while music plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EmojiMode {
+    /// One emoji picked at random from the set when a session starts, kept until it ends.
+    #[default]
+    EachSession,
+    /// An emoji picked at random from the set, and again every so many minutes.
+    EveryN,
+    /// The one emoji the user chose; none leaves the user's own status alone.
+    Fixed,
+}
+
+/// A custom emoji in the user's set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetEmoji {
+    /// Its id.
+    pub id: CustomEmojiId,
+    /// The random modes may pick it.
+    pub picked: bool,
+}
+
 /// A player the app has seen, and whether the user lets it be shown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -89,6 +119,14 @@ pub struct Settings {
     pub players: Vec<KnownPlayer>,
     /// Show only what a player marks as music.
     pub music_only: bool,
+    /// How the emoji status is chosen.
+    pub emoji_mode: EmojiMode,
+    /// The minutes between two emoji in [`EmojiMode::EveryN`], one of [`EMOJI_INTERVALS`].
+    pub emoji_interval: u32,
+    /// The custom emoji the user added, in the order added.
+    pub emoji_set: Vec<SetEmoji>,
+    /// The emoji of [`EmojiMode::Fixed`]; always one of the set.
+    pub fixed_emoji: Option<CustomEmojiId>,
 }
 
 impl Default for Settings {
@@ -101,6 +139,10 @@ impl Default for Settings {
             edit_check: EditCheck::Every30s,
             players: Vec::new(),
             music_only: false,
+            emoji_mode: EmojiMode::EachSession,
+            emoji_interval: DEFAULT_EMOJI_INTERVAL,
+            emoji_set: Vec::new(),
+            fixed_emoji: None,
         }
     }
 }
@@ -122,6 +164,10 @@ pub struct SettingsPatch {
     pub edit_check: Option<EditCheck>,
     /// The new music-only switch.
     pub music_only: Option<bool>,
+    /// The new emoji mode.
+    pub emoji_mode: Option<EmojiMode>,
+    /// The new minutes between two emoji.
+    pub emoji_interval: Option<u32>,
 }
 
 /// Settings that could not be taken or kept.
@@ -130,6 +176,12 @@ pub enum SettingsError {
     /// The bio prefix is longer than [`BIO_PREFIX_LIMIT`].
     #[error("the bio prefix is {0} characters long; at most {BIO_PREFIX_LIMIT} fit")]
     PrefixTooLong(usize),
+    /// The minutes between two emoji are not among [`EMOJI_INTERVALS`].
+    #[error("an emoji is picked every 5, 10, 15, 30 or 60 minutes, not every {0}")]
+    UnknownInterval(u32),
+    /// The text is not a custom emoji id.
+    #[error(transparent)]
+    EmojiId(#[from] InvalidCustomEmojiId),
     /// The settings file could not be written.
     #[error(transparent)]
     File(#[from] StateError),
@@ -150,14 +202,39 @@ impl Settings {
     ///
     /// # Errors
     ///
-    /// [`SettingsError::PrefixTooLong`] if the trimmed prefix is over [`BIO_PREFIX_LIMIT`].
+    /// [`SettingsError::PrefixTooLong`] if the trimmed prefix is over [`BIO_PREFIX_LIMIT`],
+    /// [`SettingsError::UnknownInterval`] for minutes not among [`EMOJI_INTERVALS`].
     pub fn checked(mut self) -> Result<Self, SettingsError> {
         self.bio_prefix = self.bio_prefix.trim().to_owned();
         let length = self.bio_prefix.encode_utf16().count();
         if length > BIO_PREFIX_LIMIT {
             return Err(SettingsError::PrefixTooLong(length));
         }
+        if !EMOJI_INTERVALS.contains(&self.emoji_interval) {
+            return Err(SettingsError::UnknownInterval(self.emoji_interval));
+        }
         Ok(self)
+    }
+
+    /// The emoji the current mode picks from: the fixed one, or the picked ones of the set.
+    #[must_use]
+    pub fn emoji_pool(&self) -> Vec<CustomEmojiId> {
+        match self.emoji_mode {
+            EmojiMode::Fixed => self.fixed_emoji.iter().cloned().collect(),
+            EmojiMode::EachSession | EmojiMode::EveryN => self
+                .emoji_set
+                .iter()
+                .filter(|emoji| emoji.picked)
+                .map(|emoji| emoji.id.clone())
+                .collect(),
+        }
+    }
+
+    /// The time between two picks: in [`EmojiMode::EveryN`] only.
+    #[must_use]
+    pub fn emoji_repick(&self) -> Option<Duration> {
+        (self.emoji_mode == EmojiMode::EveryN)
+            .then(|| Duration::from_secs(u64::from(self.emoji_interval) * 60))
     }
 
     /// These settings with `patch` applied.
@@ -172,13 +249,15 @@ impl Settings {
             leave_manual_edits: patch.leave_manual_edits.unwrap_or(self.leave_manual_edits),
             edit_check: patch.edit_check.unwrap_or(self.edit_check),
             music_only: patch.music_only.unwrap_or(self.music_only),
+            emoji_mode: patch.emoji_mode.unwrap_or(self.emoji_mode),
+            emoji_interval: patch.emoji_interval.unwrap_or(self.emoji_interval),
             ..self
         }
     }
 
     /// Settings read from the file, made to pass [`Settings::checked`] (an edit by hand that
-    /// does not would otherwise make every later save fail) and with the players listed once
-    /// each, without the browsers a newer build knows.
+    /// does not would otherwise make every later save fail), with the players and emoji listed
+    /// once each, without the browsers a newer build knows, and a fixed emoji from the set.
     fn loaded(mut self) -> Self {
         let mut players: Vec<KnownPlayer> = Vec::new();
         for player in self.players {
@@ -190,6 +269,23 @@ impl Settings {
             }
         }
         self.players = players;
+        let mut emoji_set: Vec<SetEmoji> = Vec::new();
+        for emoji in self.emoji_set {
+            if !emoji_set.iter().any(|kept| kept.id == emoji.id) {
+                emoji_set.push(emoji);
+            }
+        }
+        self.emoji_set = emoji_set;
+        if !self.has_emoji(self.fixed_emoji.as_ref()) {
+            self.fixed_emoji = None;
+        }
+        if !EMOJI_INTERVALS.contains(&self.emoji_interval) {
+            eprintln!(
+                "using the default emoji interval for {}",
+                self.emoji_interval
+            );
+            self.emoji_interval = DEFAULT_EMOJI_INTERVAL;
+        }
         match self.clone().checked() {
             Ok(settings) => settings,
             Err(error) => {
@@ -200,6 +296,10 @@ impl Settings {
                 }
             }
         }
+    }
+
+    fn has_emoji(&self, id: Option<&CustomEmojiId>) -> bool {
+        id.is_some_and(|id| self.emoji_set.iter().any(|emoji| &emoji.id == id))
     }
 }
 
@@ -337,6 +437,86 @@ impl SettingsStore {
         })
     }
 
+    /// Adds the custom emoji `id` to the set, picked; an emoji already there stays as it is.
+    ///
+    /// # Errors
+    ///
+    /// A [`SettingsError`] if `id` is not a custom emoji id or the settings cannot be saved.
+    pub fn add_emoji(&self, id: &str) -> Result<Settings, SettingsError> {
+        let id = CustomEmojiId::parse(id)?;
+        self.change(|settings| {
+            if settings.has_emoji(Some(&id)) {
+                return false;
+            }
+            settings.emoji_set.push(SetEmoji { id, picked: true });
+            true
+        })
+    }
+
+    /// Lets the random modes pick the emoji `id`, or not.
+    ///
+    /// # Errors
+    ///
+    /// A [`SettingsError`] if the settings cannot be saved.
+    pub fn set_emoji_picked(&self, id: &str, picked: bool) -> Result<Settings, SettingsError> {
+        self.change(|settings| {
+            let mut changed = false;
+            for emoji in &mut settings.emoji_set {
+                if emoji.id.as_str() == id && emoji.picked != picked {
+                    emoji.picked = picked;
+                    changed = true;
+                }
+            }
+            changed
+        })
+    }
+
+    /// Makes the emoji `id` the fixed one, or, with `chosen` false, leaves none fixed if it was.
+    ///
+    /// # Errors
+    ///
+    /// A [`SettingsError`] if the settings cannot be saved.
+    pub fn set_fixed_emoji(&self, id: &str, chosen: bool) -> Result<Settings, SettingsError> {
+        self.change(|settings| {
+            let is_fixed = settings
+                .fixed_emoji
+                .as_ref()
+                .is_some_and(|fixed| fixed.as_str() == id);
+            if chosen && !is_fixed {
+                let Some(emoji) = settings.emoji_set.iter().find(|e| e.id.as_str() == id) else {
+                    return false;
+                };
+                settings.fixed_emoji = Some(emoji.id.clone());
+                true
+            } else if !chosen && is_fixed {
+                settings.fixed_emoji = None;
+                true
+            } else {
+                false
+            }
+        })
+    }
+
+    /// Takes the emoji `id` out of the set, and out of the fixed choice.
+    ///
+    /// # Errors
+    ///
+    /// A [`SettingsError`] if the settings cannot be saved.
+    pub fn remove_emoji(&self, id: &str) -> Result<Settings, SettingsError> {
+        self.change(|settings| {
+            let before = settings.emoji_set.len();
+            settings.emoji_set.retain(|emoji| emoji.id.as_str() != id);
+            if settings
+                .fixed_emoji
+                .as_ref()
+                .is_some_and(|fixed| fixed.as_str() == id)
+            {
+                settings.fixed_emoji = None;
+            }
+            settings.emoji_set.len() != before
+        })
+    }
+
     /// Applies `edit` to the settings in force and, if it says they changed, checks, saves
     /// and applies them, all before the next change can start.
     fn change(&self, edit: impl FnOnce(&mut Settings) -> bool) -> Result<Settings, SettingsError> {
@@ -381,6 +561,111 @@ mod tests {
         assert!(settings.restore_on_quit_or_sleep);
         assert!(settings.leave_manual_edits);
         assert_eq!(settings.edit_check, EditCheck::Every30s);
+        assert_eq!(settings.emoji_mode, EmojiMode::EachSession);
+        assert_eq!(settings.emoji_interval, 10);
+    }
+
+    fn emoji(id: &str) -> CustomEmojiId {
+        CustomEmojiId::parse(id).unwrap()
+    }
+
+    fn in_set(id: &str, picked: bool) -> SetEmoji {
+        SetEmoji {
+            id: emoji(id),
+            picked,
+        }
+    }
+
+    #[test]
+    fn interval_outside_the_choices_is_refused() {
+        let settings = Settings {
+            emoji_interval: 7,
+            ..Settings::default()
+        };
+        assert!(matches!(
+            settings.checked(),
+            Err(SettingsError::UnknownInterval(7))
+        ));
+    }
+
+    #[test]
+    fn random_modes_pick_from_the_picked_emoji_and_fixed_from_the_fixed_one() {
+        let settings = Settings {
+            emoji_set: vec![in_set("1", true), in_set("2", false), in_set("3", true)],
+            fixed_emoji: Some(emoji("2")),
+            ..Settings::default()
+        };
+        assert_eq!(settings.emoji_pool(), [emoji("1"), emoji("3")]);
+        let fixed = Settings {
+            emoji_mode: EmojiMode::Fixed,
+            ..settings.clone()
+        };
+        assert_eq!(fixed.emoji_pool(), [emoji("2")]);
+        let none_fixed = Settings {
+            fixed_emoji: None,
+            ..fixed
+        };
+        assert!(none_fixed.emoji_pool().is_empty());
+    }
+
+    #[test]
+    fn only_every_n_minutes_picks_again() {
+        let every = Settings {
+            emoji_mode: EmojiMode::EveryN,
+            emoji_interval: 15,
+            ..Settings::default()
+        };
+        assert_eq!(every.emoji_repick(), Some(Duration::from_secs(15 * 60)));
+        assert_eq!(Settings::default().emoji_repick(), None);
+    }
+
+    #[test]
+    fn loaded_emoji_lose_repeats_a_fixed_one_outside_the_set_and_a_bad_interval() {
+        let edited = Settings {
+            emoji_set: vec![in_set("1", true), in_set("1", false), in_set("2", false)],
+            fixed_emoji: Some(emoji("3")),
+            emoji_interval: 7,
+            ..Settings::default()
+        };
+        let loaded = edited.loaded();
+        assert_eq!(loaded.emoji_set, [in_set("1", true), in_set("2", false)]);
+        assert_eq!(loaded.fixed_emoji, None);
+        assert_eq!(loaded.emoji_interval, DEFAULT_EMOJI_INTERVAL);
+    }
+
+    #[test]
+    fn malformed_emoji_id_is_refused() {
+        let (store, _) = scratch_store("bad-emoji");
+        assert!(matches!(
+            store.add_emoji("not an id"),
+            Err(SettingsError::EmojiId(_))
+        ));
+        assert!(store.current().emoji_set.is_empty());
+    }
+
+    #[test]
+    fn emoji_are_added_once_picked_fixed_and_removed() {
+        let (store, _) = scratch_store("emoji");
+        store.add_emoji(" 111 ").unwrap();
+        store.add_emoji("222").unwrap();
+        store.add_emoji("111").unwrap();
+        store.set_emoji_picked("111", false).unwrap();
+        let kept = store.set_fixed_emoji("222", true).unwrap();
+        assert_eq!(kept.emoji_set, [in_set("111", false), in_set("222", true)]);
+        assert_eq!(kept.fixed_emoji, Some(emoji("222")));
+
+        let kept = store.set_fixed_emoji("111", false).unwrap();
+        assert_eq!(
+            kept.fixed_emoji,
+            Some(emoji("222")),
+            "another one was fixed"
+        );
+        let kept = store.set_fixed_emoji("333", true).unwrap();
+        assert_eq!(kept.fixed_emoji, Some(emoji("222")), "not in the set");
+
+        let kept = store.remove_emoji("222").unwrap();
+        assert_eq!(kept.emoji_set, [in_set("111", false)]);
+        assert_eq!(kept.fixed_emoji, None);
     }
 
     #[test]
@@ -409,6 +694,10 @@ mod tests {
                 "editCheck": "every30s",
                 "players": [],
                 "musicOnly": false,
+                "emojiMode": "eachSession",
+                "emojiInterval": 10,
+                "emojiSet": [],
+                "fixedEmoji": null,
             })
         );
     }
@@ -616,6 +905,10 @@ mod tests {
             edit_check: EditCheck::TrackChange,
             players: Vec::new(),
             music_only: true,
+            emoji_mode: EmojiMode::EveryN,
+            emoji_interval: 30,
+            emoji_set: Vec::new(),
+            fixed_emoji: None,
         };
         let patch = SettingsPatch {
             theme: Some(Theme::Light),
@@ -624,6 +917,8 @@ mod tests {
             leave_manual_edits: Some(false),
             edit_check: Some(EditCheck::TrackChange),
             music_only: Some(true),
+            emoji_mode: Some(EmojiMode::EveryN),
+            emoji_interval: Some(30),
         };
         let kept = store.update(patch).unwrap();
         assert_eq!(kept, wanted);

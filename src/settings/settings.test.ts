@@ -14,11 +14,23 @@ const SENT = {
         { appId: 'vlc.exe', name: 'vlc', allowed: false },
     ],
     musicOnly: false,
+    emojiMode: 'everyN',
+    emojiInterval: 10,
+    emojiSet: [
+        { id: '5368324170671202286', picked: true },
+        { id: '111', picked: false },
+    ],
+    fixedEmoji: '111',
 };
 
 describe('parseSettings', () => {
     it('reads what Rust sends', () => {
         expect(parseSettings(SENT)).toEqual(SENT);
+    });
+
+    it('reads no fixed emoji', () => {
+        const none = { ...SENT, fixedEmoji: null };
+        expect(parseSettings(none)).toEqual(none);
     });
 
     it.each([
@@ -34,6 +46,16 @@ describe('parseSettings', () => {
             'a player without its allow flag',
             { ...SENT, players: [{ appId: 'a', name: 'a' }] },
         ],
+        ['an unknown emoji mode', { ...SENT, emojiMode: 'always' }],
+        ['an interval not offered', { ...SENT, emojiInterval: 7 }],
+        ['an interval as a string', { ...SENT, emojiInterval: '10' }],
+        ['an emoji set not a list', { ...SENT, emojiSet: null }],
+        [
+            'an emoji with a numeric id',
+            { ...SENT, emojiSet: [{ id: 111, picked: true }] },
+        ],
+        ['a numeric fixed emoji', { ...SENT, fixedEmoji: 111 }],
+        ['fixed emoji missing', { ...SENT, fixedEmoji: undefined }],
     ])('refuses %s', (_, value) => {
         expect(parseSettings(value)).toBeInstanceOf(Error);
     });

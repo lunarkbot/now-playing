@@ -10,6 +10,10 @@ const SENT = {
     problem: null,
     track: { title: 'Midnight City', artist: 'M83', player: 'Spotify' },
     bio: '🎧 M83 — Midnight City',
+    emojiStatus: {
+        customEmojiId: '5368324170671202286',
+        expiresAt: 1700000600,
+    },
     players: [
         { name: 'Spotify', state: 'playing' },
         { name: 'vlc', state: 'idle' },
@@ -27,6 +31,7 @@ describe('parseSnapshot', () => {
             status: 'error',
             problem: 'tokenRejected',
             bio: null,
+            emojiStatus: null,
         };
         expect(parseSnapshot(error)).toEqual(error);
     });
@@ -39,6 +44,7 @@ describe('parseSnapshot', () => {
             problem: null,
             track: null,
             bio: null,
+            emojiStatus: null,
             players: [],
         };
         expect(parseSnapshot(idle)).toEqual(idle);
@@ -53,6 +59,15 @@ describe('parseSnapshot', () => {
             { ...SENT, track: { title: 'A', artist: 'B' } },
         ],
         ['a numeric bio', { ...SENT, bio: 22 }],
+        ['emoji status missing', { ...SENT, emojiStatus: undefined }],
+        [
+            'an emoji status without its expiry',
+            { ...SENT, emojiStatus: { customEmojiId: '1' } },
+        ],
+        [
+            'an emoji status with a numeric id',
+            { ...SENT, emojiStatus: { customEmojiId: 1, expiresAt: 2 } },
+        ],
         ['paused missing', { ...SENT, paused: undefined }],
         ['restored as a string', { ...SENT, restored: 'yes' }],
         ['an unknown problem', { ...SENT, status: 'error', problem: 'down' }],

@@ -1,6 +1,7 @@
 //! The engine: follows the allowed players and the bot for the life of the app, and keeps the
-//! owner's bio in step with what plays.
+//! owner's bio and emoji status in step with what plays.
 
+use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -10,13 +11,14 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 
 use crate::listening::{
-    Change, Listening, Pacer, Status, Written, next_change, retry_delay, status,
+    Change, EmojiPick, Listening, Pacer, Saved, Status, Wanted, Written, next_change, retry_delay,
+    status,
 };
 use crate::media::smtc::{MediaError, Smtc};
 use crate::media::{MediaSession, current, is_listenable, now_playing};
 use crate::power::PowerEvent;
 use crate::problem::Problem;
-use crate::profile::{self, ProfileError};
+use crate::profile::{self, ProfileError, unix_now};
 use crate::settings::{Settings, SettingsStore};
 use crate::snapshot::{Broadcast, Condition, Snapshot};
 use crate::state::{State, StateError, StateFile};
@@ -290,6 +292,10 @@ struct Core {
     /// When the PC began to sleep, the user's own bio put back for it; `None` while awake.
     asleep_since: Option<Instant>,
     settings: Settings,
+    /// The emoji of the session's emoji status.
+    emoji_pick: EmojiPick,
+    /// Telegram denied the bot the emoji status: the session goes on with the bio alone.
+    emoji_denied: bool,
     pacer: Pacer,
     written: Written,
     /// Why the last profile write or restore failed.
@@ -324,6 +330,8 @@ impl Core {
             edit_checked: Instant::now(),
             asleep_since: None,
             settings: Settings::default(),
+            emoji_pick: EmojiPick::default(),
+            emoji_denied: false,
             pacer: Pacer::default(),
             written: Written::default(),
             write_problem: None,
@@ -337,7 +345,11 @@ impl Core {
         // Broadcasting while the bio carries a track: not while asleep, though a track plays.
         let status = status(wanted.is_some(), self.paused, problem.is_some());
         let broadcast = match (status, self.listening.session(), wanted.as_deref()) {
-            (Status::Broadcasting, Some(session), Some(bio)) => Some(Broadcast { session, bio }),
+            (Status::Broadcasting, Some(session), Some(bio)) => Some(Broadcast {
+                session,
+                bio,
+                emoji_status: self.written.emoji_status(),
+            }),
             _ => None,
         };
         let condition = Condition {
@@ -370,6 +382,15 @@ impl Core {
             .min()
     }
 
+    /// What the profile should show: the session's track and emoji, unless broadcasting is
+    /// paused.
+    fn wanted(&self) -> Option<Wanted> {
+        self.wanted_bio().map(|bio| Wanted {
+            bio,
+            emoji: self.emoji_pick.emoji().cloned(),
+        })
+    }
+
     /// The bio the profile should show: the session's track, unless broadcasting is paused.
     fn wanted_bio(&self) -> Option<String> {
         if self.paused || self.asleep() {
@@ -400,8 +421,13 @@ impl Core {
             // The players count as last read: a pause still puts the user's own bio back.
             Err(error) => eprintln!("{error}"),
         }
-        let wanted = self.wanted_bio();
-        let Some(change) = next_change(wanted.as_deref(), self.written.text(), self.saved()) else {
+        self.pick_emoji(now);
+        let saved = Saved {
+            any: self.saved(),
+            emoji_status: self.state.original_emoji_status.is_some(),
+        };
+        let wanted = self.wanted();
+        let Some(change) = next_change(wanted.as_ref(), &self.written, saved, unix_now()) else {
             // Nothing is left to write, so an earlier failure no longer stands.
             self.write_problem = None;
             self.look_for_hand_edits(now).await;
@@ -413,6 +439,27 @@ impl Core {
         let result = self.apply(&change).await;
         self.written.record(change, matches!(result, Ok(true)));
         self.settle(result.map(drop));
+    }
+
+    /// Picks the session's emoji, or none between sessions; a new session may try an emoji
+    /// status Telegram denied the last one.
+    fn pick_emoji(&mut self, now: Instant) {
+        let in_session = self.wanted_bio().is_some();
+        if !in_session {
+            self.emoji_denied = false;
+        }
+        let pool = if self.emoji_denied {
+            Vec::new()
+        } else {
+            self.settings.emoji_pool()
+        };
+        self.emoji_pick.follow(
+            in_session,
+            &pool,
+            self.settings.emoji_repick(),
+            now,
+            random(),
+        );
     }
 
     /// Between changes, reads the bio as often as the user picked, to notice a hand edit
@@ -473,37 +520,64 @@ impl Core {
         }
     }
 
-    /// When the user changed the bio by hand since the app last wrote it, and wants such edits
-    /// left alone: hands the bio over to them and pauses broadcasting until they resume it.
-    /// Returns whether it did.
+    /// When the user changed the bio or the emoji status by hand since the app last set it, and
+    /// wants such edits left alone: hands what they changed over to them and pauses
+    /// broadcasting until they resume it. Returns whether it did.
     async fn leave_hand_edits(&mut self) -> Result<bool, ProfileError> {
+        if !self.settings.leave_manual_edits {
+            return Ok(false);
+        }
         // A Business link that cannot write the bio fails the change on its own: reading the
         // bio first would cost a call on every retry.
-        if !self.settings.leave_manual_edits || profile::check_bio_link(&self.state).is_err() {
-            return Ok(false);
-        }
+        let bio = profile::check_bio_link(&self.state).is_ok();
         self.edit_checked = Instant::now();
-        if !profile::bio_edited_by_hand(&self.bot, &self.state).await? {
+        let edits = profile::edits_by_hand(&self.bot, &self.state, bio, unix_now()).await?;
+        if !edits.any() {
             return Ok(false);
         }
-        profile::hand_bio_over(&self.file, &mut self.state)?;
+        if edits.bio {
+            profile::hand_bio_over(&self.file, &mut self.state)?;
+        }
+        if edits.emoji_status {
+            profile::hand_emoji_status_over(&self.file, &mut self.state)?;
+        }
         self.written = Written::default();
         self.paused = true;
         self.pause_control.send_replace(true);
         Ok(true)
     }
 
-    /// Makes `change`, unless the user changed the bio by hand since the app last wrote it:
-    /// then the bio is theirs, neither written over nor put back, and broadcasting pauses until
-    /// they resume it. Returns whether the app's text went into the bio.
+    /// Makes `change`, unless the user changed the profile by hand since the app last set it:
+    /// then what they changed is theirs, neither written over nor put back, and broadcasting
+    /// pauses until they resume it. Returns whether the app's text or emoji went in.
     async fn apply(&mut self, change: &Change) -> Result<bool, ProfileError> {
-        if self.leave_hand_edits().await? && matches!(change, Change::Write(_)) {
+        let sets = matches!(change, Change::Write(_) | Change::SetEmojiStatus(_));
+        if self.leave_hand_edits().await? && sets {
             return Ok(false);
         }
         match change {
             Change::Write(bio) => profile::set_bio(&self.bot, &self.file, &mut self.state, bio)
                 .await
                 .map(|()| true),
+            Change::SetEmojiStatus(status) => {
+                match profile::set_emoji_status(&self.bot, &self.file, &mut self.state, status)
+                    .await
+                {
+                    Ok(()) => Ok(true),
+                    // No access granted yet, or taken back: no error, the bio carries on.
+                    Err(ProfileError::Telegram(error)) if profile::is_denial(&error) => {
+                        eprintln!("the emoji status is left alone this session: {error}");
+                        self.emoji_denied = true;
+                        Ok(false)
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            Change::RestoreEmojiStatus => {
+                profile::restore_emoji_status(&self.bot, &self.file, &mut self.state)
+                    .await
+                    .map(|_| false)
+            }
             Change::Restore => profile::restore(&self.bot, &self.file, &mut self.state)
                 .await
                 .map(|_| false),
@@ -521,6 +595,12 @@ impl Core {
     fn saved(&self) -> bool {
         self.state.original_bio.is_some() || self.state.original_emoji_status.is_some()
     }
+}
+
+/// A random number for picking an emoji: std keys every `RandomState` afresh, which is all a
+/// pick among a few emoji needs.
+fn random() -> u64 {
+    RandomState::new().hash_one(())
 }
 
 /// A batch of updates, and the sender to answer once the engine has applied and saved it.

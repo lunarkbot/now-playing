@@ -33,6 +33,9 @@ pub struct State {
     /// The text the app last put into the bio, while known to be there: a bio that differs
     /// from it was changed by hand.
     pub written_bio: Option<String>,
+    /// The emoji status the app last set, while known to be there: a status that differs from
+    /// it, before it expires, was changed by hand.
+    pub written_emoji_status: Option<EmojiStatus>,
 }
 
 impl State {
@@ -51,6 +54,7 @@ impl State {
             original_bio: self.original_bio.take(),
             original_emoji_status: self.original_emoji_status.take(),
             written_bio: self.written_bio.take(),
+            written_emoji_status: self.written_emoji_status.take(),
             ..Self::default()
         };
         dropped
@@ -278,6 +282,10 @@ mod tests {
                 }),
             }),
             written_bio: Some("🎧 Song".to_owned()),
+            written_emoji_status: Some(EmojiStatus {
+                custom_emoji_id: CustomEmojiId::parse("456").unwrap(),
+                expires_at: Some(1_700_000_600),
+            }),
         }
     }
 
@@ -295,6 +303,7 @@ mod tests {
         assert_eq!(state.original_bio, kept.original_bio);
         assert_eq!(state.original_emoji_status, kept.original_emoji_status);
         assert_eq!(state.written_bio, kept.written_bio);
+        assert_eq!(state.written_emoji_status, kept.written_emoji_status);
     }
 
     #[test]

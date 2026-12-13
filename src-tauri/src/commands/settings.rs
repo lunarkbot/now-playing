@@ -50,6 +50,54 @@ pub async fn remove_player(app: AppHandle, app_id: String) -> Result<Settings, S
     store(&app)?.remove_player(&app_id)
 }
 
+/// Adds the custom emoji `id` to the set; returns the settings as kept.
+///
+/// # Errors
+///
+/// A [`SettingsError`] if `id` is not a custom emoji id or the settings cannot be saved.
+#[tauri::command]
+pub async fn add_emoji(app: AppHandle, id: String) -> Result<Settings, SettingsError> {
+    store(&app)?.add_emoji(&id)
+}
+
+/// Lets the random modes pick the emoji `id`, or not; returns the settings as kept.
+///
+/// # Errors
+///
+/// A [`SettingsError`] if the settings cannot be saved.
+#[tauri::command]
+pub async fn set_emoji_picked(
+    app: AppHandle,
+    id: String,
+    picked: bool,
+) -> Result<Settings, SettingsError> {
+    store(&app)?.set_emoji_picked(&id, picked)
+}
+
+/// Makes the emoji `id` the fixed one, or none; returns the settings as kept.
+///
+/// # Errors
+///
+/// A [`SettingsError`] if the settings cannot be saved.
+#[tauri::command]
+pub async fn set_fixed_emoji(
+    app: AppHandle,
+    id: String,
+    chosen: bool,
+) -> Result<Settings, SettingsError> {
+    store(&app)?.set_fixed_emoji(&id, chosen)
+}
+
+/// Takes the emoji `id` out of the set; returns the settings as kept.
+///
+/// # Errors
+///
+/// A [`SettingsError`] if the settings cannot be saved.
+#[tauri::command]
+pub async fn remove_emoji(app: AppHandle, id: String) -> Result<Settings, SettingsError> {
+    store(&app)?.remove_emoji(&id)
+}
+
 fn store(app: &AppHandle) -> Result<State<'_, SettingsStore>, SettingsError> {
     app.try_state::<SettingsStore>()
         .ok_or(SettingsError::NotLoaded)

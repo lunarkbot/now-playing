@@ -16,6 +16,10 @@ pub const BIO_LIMIT: usize = 140;
 /// An emoji status that expires sooner than this is not worth restoring.
 const RESTORE_MARGIN_SECS: i64 = 60;
 
+/// How far Telegram's clock may run ahead of ours: the app's emoji status missing this close
+/// to its expiry has expired, not been cleared by hand.
+const EXPIRY_SLACK_SECS: i64 = 30;
+
 /// A profile change that could not be made.
 #[derive(Debug, thiserror::Error)]
 pub enum ProfileError {
@@ -40,6 +44,23 @@ pub enum ProfileError {
     /// The state file could not be written.
     #[error(transparent)]
     State(#[from] StateError),
+}
+
+/// What the user changed by hand since the app last wrote it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Edits {
+    /// The bio no longer holds the app's text.
+    pub bio: bool,
+    /// The emoji status is no longer the app's.
+    pub emoji_status: bool,
+}
+
+impl Edits {
+    /// Whether anything was changed by hand.
+    #[must_use]
+    pub fn any(self) -> bool {
+        self.bio || self.emoji_status
+    }
 }
 
 /// What [`restore`] put back.
@@ -169,19 +190,50 @@ fn forget_written(file: &StateFile, state: &mut State) -> Result<Option<String>,
     Ok(previous)
 }
 
-/// Whether the user changed the bio by hand since the app last wrote it: it no longer holds
-/// the app's text. `false` while the app has no text of its own known to be there.
+/// What the user changed by hand since the app last wrote it, read in one call: a bio that no
+/// longer holds the app's text, an emoji status that is no longer the app's. Only `bio` asks
+/// about the bio; a part the app has nothing of its own known in is not changed.
 ///
 /// # Errors
 ///
-/// A [`ProfileError`] if no owner is bound or the bio cannot be read.
-pub async fn bio_edited_by_hand(bot: &Bot, state: &State) -> Result<bool, ProfileError> {
-    let (Some(_), Some(written)) = (&state.original_bio, &state.written_bio) else {
-        return Ok(false);
-    };
+/// A [`ProfileError`] if no owner is bound or the profile cannot be read.
+pub async fn edits_by_hand(
+    bot: &Bot,
+    state: &State,
+    bio: bool,
+    now: i64,
+) -> Result<Edits, ProfileError> {
+    let written_bio = state
+        .original_bio
+        .as_ref()
+        .and(state.written_bio.as_deref())
+        .filter(|_| bio);
+    let written_status = state
+        .original_emoji_status
+        .as_ref()
+        .and(state.written_emoji_status.as_ref());
+    if written_bio.is_none() && written_status.is_none() {
+        return Ok(Edits::default());
+    }
     let chat = bot.get_chat(owner(state)?).await?;
-    // Compared trimmed: Telegram may drop spaces at the ends of a bio it stores.
-    Ok(chat.bio.as_deref().map(str::trim) != Some(written.trim()))
+    Ok(Edits {
+        // Compared trimmed: Telegram may drop spaces at the ends of a bio it stores.
+        bio: written_bio
+            .is_some_and(|written| chat.bio.as_deref().map(str::trim) != Some(written.trim())),
+        emoji_status: written_status
+            .is_some_and(|written| emoji_status_edited(chat.emoji_status().as_ref(), written, now)),
+    })
+}
+
+/// Whether the emoji status `current` is not the app's `written` one, nor gone because the
+/// app's expired.
+fn emoji_status_edited(current: Option<&EmojiStatus>, written: &EmojiStatus, now: i64) -> bool {
+    match current {
+        Some(status) => status.custom_emoji_id != written.custom_emoji_id,
+        None => !written
+            .expires_at
+            .is_some_and(|expires_at| expires_at <= now.saturating_add(EXPIRY_SLACK_SECS)),
+    }
 }
 
 /// Leaves the bio to the user: forgets the saved copy and the app's text, so the app
@@ -194,6 +246,18 @@ pub fn hand_bio_over(file: &StateFile, state: &mut State) -> Result<(), StateErr
     commit(file, state, |s| {
         s.original_bio = None;
         s.written_bio = None;
+    })
+}
+
+/// Leaves the emoji status to the user, as [`hand_bio_over`] does the bio.
+///
+/// # Errors
+///
+/// A [`StateError`] if the state cannot be saved; the copy is then kept.
+pub fn hand_emoji_status_over(file: &StateFile, state: &mut State) -> Result<(), StateError> {
+    commit(file, state, |s| {
+        s.original_emoji_status = None;
+        s.written_emoji_status = None;
     })
 }
 
@@ -219,11 +283,34 @@ pub async fn set_emoji_status(
             });
         })?;
     }
+    let previous = forget_written_emoji_status(file, state)?;
     let written = bot.set_user_emoji_status(owner, Some(status)).await;
-    if took_copy && refused(&written) {
-        let _ = commit(file, state, |s| s.original_emoji_status = None);
+    if refused(&written) {
+        let _ = commit(file, state, |s| {
+            s.written_emoji_status = previous;
+            if took_copy {
+                s.original_emoji_status = None;
+            }
+        });
     }
-    Ok(written?)
+    written?;
+    commit(file, state, |s| {
+        s.written_emoji_status = Some(status.clone())
+    })?;
+    Ok(())
+}
+
+/// Forgets the app's emoji status before a change to it and returns it, for the reason
+/// [`forget_written`] gives for the bio.
+fn forget_written_emoji_status(
+    file: &StateFile,
+    state: &mut State,
+) -> Result<Option<EmojiStatus>, StateError> {
+    let previous = state.written_emoji_status.clone();
+    if previous.is_some() {
+        commit(file, state, |s| s.written_emoji_status = None)?;
+    }
+    Ok(previous)
 }
 
 /// Puts back the user's own bio and emoji status, whichever the app replaced, and forgets
@@ -268,7 +355,15 @@ async fn restore_bio(bot: &Bot, file: &StateFile, state: &mut State) -> Result<b
     Ok(true)
 }
 
-async fn restore_emoji_status(
+/// Puts back the user's own emoji status, if the app replaced it, and forgets the saved copy.
+/// Returns whether there was one to put back.
+///
+/// # Errors
+///
+/// A [`ProfileError`] if the Bot API call fails or the state cannot be saved. The copy stays
+/// for the next attempt, unless Telegram denied the bot the emoji status: then no attempt
+/// can succeed, and the app's own status expires by itself.
+pub async fn restore_emoji_status(
     bot: &Bot,
     file: &StateFile,
     state: &mut State,
@@ -277,10 +372,40 @@ async fn restore_emoji_status(
         return Ok(false);
     };
     let status = restorable_emoji_status(original.status.clone(), unix_now());
-    bot.set_user_emoji_status(owner(state)?, status.as_ref())
-        .await?;
-    commit(file, state, |s| s.original_emoji_status = None)?;
+    let owner = owner(state)?;
+    let previous = forget_written_emoji_status(file, state)
+        .unwrap_or_else(|_| state.written_emoji_status.clone());
+    let restored = bot.set_user_emoji_status(owner, status.as_ref()).await;
+    if let Err(error) = &restored
+        && is_denial(error)
+    {
+        let _ = commit(file, state, |s| {
+            s.original_emoji_status = None;
+            s.written_emoji_status = None;
+        });
+    } else if refused(&restored) {
+        let _ = commit(file, state, |s| s.written_emoji_status = previous);
+    }
+    restored?;
+    commit(file, state, |s| {
+        s.original_emoji_status = None;
+        s.written_emoji_status = None;
+    })?;
     Ok(true)
+}
+
+/// Telegram turned the request down for good, as it does the emoji status of a user who has
+/// not granted the bot access. A rejected token or a rate limit is no denial: both pass.
+#[must_use]
+pub fn is_denial(error: &TelegramError) -> bool {
+    matches!(
+        error,
+        TelegramError::Api {
+            code: 400 | 403,
+            retry_after: None,
+            ..
+        }
+    )
 }
 
 /// Applies `change` to the state only once the changed state is saved: memory must never
@@ -524,13 +649,25 @@ mod tests {
     #[tokio::test]
     async fn bio_holding_the_apps_text_is_not_a_hand_edit() {
         let api = fake_api::serve(&[GET_CHAT_APP_BIO]);
-        assert!(!bio_edited_by_hand(&api.bot, &written()).await.unwrap());
+        let edits = edits_by_hand(&api.bot, &written(), true, NOW)
+            .await
+            .unwrap();
+        assert!(!edits.any());
     }
 
     #[tokio::test]
     async fn bio_that_differs_from_the_apps_text_was_edited_by_hand() {
         let api = fake_api::serve(&[GET_CHAT]);
-        assert!(bio_edited_by_hand(&api.bot, &written()).await.unwrap());
+        let edits = edits_by_hand(&api.bot, &written(), true, NOW)
+            .await
+            .unwrap();
+        assert_eq!(
+            edits,
+            Edits {
+                bio: true,
+                emoji_status: false
+            }
+        );
     }
 
     #[tokio::test]
@@ -540,8 +677,183 @@ mod tests {
             written_bio: None,
             ..written()
         };
-        assert!(!bio_edited_by_hand(&api.bot, &state).await.unwrap());
+        assert!(
+            !edits_by_hand(&api.bot, &state, true, NOW)
+                .await
+                .unwrap()
+                .any()
+        );
         assert!(api.methods().is_empty());
+    }
+
+    #[tokio::test]
+    async fn bio_left_out_of_the_check_is_not_read() {
+        let api = fake_api::serve(&[GET_CHAT]);
+        assert!(
+            !edits_by_hand(&api.bot, &written(), false, NOW)
+                .await
+                .unwrap()
+                .any()
+        );
+        assert!(api.methods().is_empty());
+    }
+
+    /// A moment well before the app's emoji status expires.
+    const NOW: i64 = 1_000;
+
+    /// The state after the app set the emoji status `222` over the user's own `111`.
+    fn status_written() -> State {
+        State {
+            original_emoji_status: Some(OriginalEmojiStatus {
+                status: Some(EmojiStatus {
+                    custom_emoji_id: CustomEmojiId::parse("111").unwrap(),
+                    expires_at: None,
+                }),
+            }),
+            written_emoji_status: Some(app_status()),
+            ..ready()
+        }
+    }
+
+    fn app_status() -> EmojiStatus {
+        EmojiStatus {
+            custom_emoji_id: CustomEmojiId::parse("222").unwrap(),
+            expires_at: Some(NOW + 600),
+        }
+    }
+
+    #[tokio::test]
+    async fn emoji_status_changed_by_hand_is_an_edit() {
+        // The owner wears 111, their own, not the app's 222.
+        let api = fake_api::serve(&[GET_CHAT]);
+        let edits = edits_by_hand(&api.bot, &status_written(), true, NOW)
+            .await
+            .unwrap();
+        assert_eq!(
+            edits,
+            Edits {
+                bio: false,
+                emoji_status: true
+            }
+        );
+    }
+
+    #[test]
+    fn the_apps_own_emoji_status_is_no_edit() {
+        assert!(!emoji_status_edited(
+            Some(&app_status()),
+            &app_status(),
+            NOW
+        ));
+    }
+
+    #[test]
+    fn emoji_status_cleared_before_it_expired_is_an_edit() {
+        assert!(emoji_status_edited(None, &app_status(), NOW));
+    }
+
+    #[test]
+    fn emoji_status_gone_once_it_expired_is_no_edit() {
+        let expiry = NOW + 600;
+        assert!(!emoji_status_edited(None, &app_status(), expiry));
+        assert!(!emoji_status_edited(
+            None,
+            &app_status(),
+            expiry - EXPIRY_SLACK_SECS
+        ));
+        assert!(emoji_status_edited(
+            None,
+            &app_status(),
+            expiry - EXPIRY_SLACK_SECS - 1
+        ));
+    }
+
+    #[tokio::test]
+    async fn emoji_status_is_saved_then_set_then_restored() {
+        let api = fake_api::serve(&[GET_CHAT, ("setUserEmojiStatus", OK)]);
+        let file = writable("status-roundtrip");
+        let mut state = ready();
+        set_emoji_status(&api.bot, &file, &mut state, &app_status())
+            .await
+            .unwrap();
+        assert_eq!(state.written_emoji_status, Some(app_status()));
+        assert_eq!(
+            file.load().unwrap().written_emoji_status,
+            Some(app_status())
+        );
+
+        assert!(
+            restore_emoji_status(&api.bot, &file, &mut state)
+                .await
+                .unwrap()
+        );
+        assert_eq!(state.original_emoji_status, None);
+        assert_eq!(state.written_emoji_status, None);
+        let calls = api.calls();
+        assert!(
+            calls[2]
+                .1
+                .contains(r#""emoji_status_custom_emoji_id":"111""#),
+            "{}",
+            calls[2].1
+        );
+    }
+
+    #[tokio::test]
+    async fn refused_emoji_status_keeps_the_one_written_before() {
+        let api = fake_api::serve(&[("setUserEmojiStatus", REFUSED)]);
+        let file = writable("status-refused-later");
+        let mut state = status_written();
+        let other = EmojiStatus {
+            custom_emoji_id: CustomEmojiId::parse("333").unwrap(),
+            expires_at: Some(NOW + 600),
+        };
+        let result = set_emoji_status(&api.bot, &file, &mut state, &other).await;
+        assert!(result.is_err());
+        assert_eq!(state.written_emoji_status, Some(app_status()));
+        assert!(state.original_emoji_status.is_some());
+    }
+
+    #[tokio::test]
+    async fn denied_restore_of_the_emoji_status_forgets_the_copy() {
+        let api = fake_api::serve(&[("setUserEmojiStatus", REFUSED)]);
+        let file = writable("status-denied");
+        let mut state = status_written();
+        assert!(
+            restore_emoji_status(&api.bot, &file, &mut state)
+                .await
+                .is_err()
+        );
+        assert_eq!(state.original_emoji_status, None);
+        assert_eq!(state.written_emoji_status, None);
+        assert_eq!(file.load().unwrap().original_emoji_status, None);
+    }
+
+    #[tokio::test]
+    async fn restore_turned_down_for_a_passing_reason_keeps_the_copy() {
+        let rejected = r#"{"ok":false,"error_code":401,"description":"Unauthorized"}"#;
+        let limited = r#"{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":5}}"#;
+        for (name, answer) in [("token", rejected), ("limit", limited)] {
+            let api = fake_api::serve(&[("setUserEmojiStatus", answer)]);
+            let file = writable(&format!("status-kept-{name}"));
+            let mut state = status_written();
+            assert!(
+                restore_emoji_status(&api.bot, &file, &mut state)
+                    .await
+                    .is_err()
+            );
+            assert!(state.original_emoji_status.is_some(), "{name}");
+            assert_eq!(state.written_emoji_status, Some(app_status()), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn handing_the_emoji_status_over_forgets_the_copy() {
+        let file = writable("status-hand-over");
+        let mut state = status_written();
+        hand_emoji_status_over(&file, &mut state).unwrap();
+        assert_eq!(state.original_emoji_status, None);
+        assert_eq!(state.written_emoji_status, None);
     }
 
     #[tokio::test]

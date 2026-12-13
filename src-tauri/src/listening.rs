@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::media::{MediaSession, Track};
 use crate::profile::ProfileError;
-use crate::telegram::TelegramError;
+use crate::telegram::{CustomEmojiId, EmojiStatus, TelegramError};
 
 /// How long playback may stop before the session ends: a track change passes through a
 /// moment with nothing playing, and ending the session there would restore the bio for it.
@@ -22,6 +22,13 @@ pub const RETRY_DELAY: Duration = Duration::from_secs(30);
 
 /// The longest wait a rate limit may impose: `retry_after` comes from the network.
 pub const MAX_RETRY_DELAY: Duration = Duration::from_secs(60 * 60);
+
+/// How long the app's emoji status lasts once set, in seconds: should the app stop without
+/// putting the user's own back, Telegram takes it away by itself.
+pub const EMOJI_STATUS_LIFETIME_SECS: i64 = 10 * 60;
+
+/// How long before it expires the app's emoji status is set again while music plays.
+pub const EMOJI_STATUS_RENEWAL_SECS: i64 = 5 * 60;
 
 /// What the app is doing, as the tray and the flyout show it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -95,47 +102,157 @@ impl Listening {
     }
 }
 
+/// The emoji picked for the session: kept while the session lasts, unless it leaves the set
+/// or, in [`crate::settings::EmojiMode::EveryN`], its time is up.
+#[derive(Debug, Default)]
+pub struct EmojiPick {
+    current: Option<(CustomEmojiId, Instant)>,
+}
+
+impl EmojiPick {
+    /// Follows the session at `now`: no emoji between sessions or from an empty `pool`; else
+    /// the one picked, or a new one taken from `pool` by `random` when that one is no longer
+    /// in it or was picked `repick` ago. A new pick differs from the last where it can.
+    pub fn follow(
+        &mut self,
+        in_session: bool,
+        pool: &[CustomEmojiId],
+        repick: Option<Duration>,
+        now: Instant,
+        random: u64,
+    ) {
+        if !in_session || pool.is_empty() {
+            self.current = None;
+            return;
+        }
+        let keep = self.current.as_ref().is_some_and(|(id, picked_at)| {
+            pool.contains(id)
+                && repick.is_none_or(|every| now.saturating_duration_since(*picked_at) < every)
+        });
+        if keep {
+            return;
+        }
+        let last = self.current.take().map(|(id, _)| id);
+        let others: Vec<&CustomEmojiId> = pool
+            .iter()
+            .filter(|id| Some(*id) != last.as_ref())
+            .collect();
+        let choices = if others.is_empty() {
+            pool.iter().collect()
+        } else {
+            others
+        };
+        let index = u64::try_from(choices.len())
+            .ok()
+            .and_then(|len| random.checked_rem(len))
+            .and_then(|index| usize::try_from(index).ok())
+            .unwrap_or(0);
+        self.current = choices.get(index).map(|&id| (id.clone(), now));
+    }
+
+    /// The emoji picked; `None` for none.
+    #[must_use]
+    pub fn emoji(&self) -> Option<&CustomEmojiId> {
+        self.current.as_ref().map(|(id, _)| id)
+    }
+}
+
+/// What the profile should show while a session broadcasts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wanted {
+    /// The bio.
+    pub bio: String,
+    /// The custom emoji of the emoji status; `None` leaves the user's own in place.
+    pub emoji: Option<CustomEmojiId>,
+}
+
 /// A change to the owner's profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
     /// Put this text into the bio.
     Write(String),
+    /// Set this emoji status.
+    SetEmojiStatus(EmojiStatus),
+    /// Put the user's own emoji status back, leaving the bio as it is.
+    RestoreEmojiStatus,
     /// Put the user's own bio and emoji status back.
     Restore,
 }
 
-/// The change that brings the profile to `wanted`: the bio while a session lasts, `None`
-/// between sessions. `written` is the text this run last put into the bio; `saved` says the
-/// state holds the user's own profile, so the app's may still be in its place, even from an
-/// earlier run.
-#[must_use]
-pub fn next_change(wanted: Option<&str>, written: Option<&str>, saved: bool) -> Option<Change> {
-    match wanted {
-        Some(bio) if written == Some(bio) => None,
-        Some(bio) => Some(Change::Write(bio.to_owned())),
-        None if saved => Some(Change::Restore),
-        None => None,
-    }
+/// What the state holds of the user's own profile, so the app's may be in its place, even
+/// from an earlier run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Saved {
+    /// The bio or the emoji status.
+    pub any: bool,
+    /// The emoji status.
+    pub emoji_status: bool,
 }
 
-/// What this run knows the bio holds: the text it last wrote, or nothing known.
+/// The change that brings the profile to `wanted` at `now`, in Unix seconds: the bio, then
+/// the emoji status, while a session lasts; the user's own between sessions. `written` is what
+/// this run last put into the profile. The app's emoji status is set again a while before it
+/// expires.
+#[must_use]
+pub fn next_change(
+    wanted: Option<&Wanted>,
+    written: &Written,
+    saved: Saved,
+    now: i64,
+) -> Option<Change> {
+    let Some(wanted) = wanted else {
+        return saved.any.then_some(Change::Restore);
+    };
+    if written.bio() != Some(wanted.bio.as_str()) {
+        return Some(Change::Write(wanted.bio.clone()));
+    }
+    let Some(emoji) = &wanted.emoji else {
+        return saved.emoji_status.then_some(Change::RestoreEmojiStatus);
+    };
+    let lasts = written.emoji_status().is_some_and(|status| {
+        &status.custom_emoji_id == emoji
+            && status.expires_at.is_some_and(|expires_at| {
+                expires_at > now.saturating_add(EMOJI_STATUS_RENEWAL_SECS)
+            })
+    });
+    (!lasts).then(|| {
+        Change::SetEmojiStatus(EmojiStatus {
+            custom_emoji_id: emoji.clone(),
+            expires_at: Some(now.saturating_add(EMOJI_STATUS_LIFETIME_SECS)),
+        })
+    })
+}
+
+/// What this run knows the profile holds of its own: the text and the emoji status it last
+/// set, each while known to be there.
 #[derive(Debug, Default)]
-pub struct Written(Option<String>);
+pub struct Written {
+    bio: Option<String>,
+    emoji_status: Option<EmojiStatus>,
+}
 
 impl Written {
     /// The text this run last wrote, while it is known to be in the bio.
     #[must_use]
-    pub fn text(&self) -> Option<&str> {
-        self.0.as_deref()
+    pub fn bio(&self) -> Option<&str> {
+        self.bio.as_deref()
     }
 
-    /// Records how `change` went. After a failure the bio is unknown: a write may have
-    /// landed, a restore may have put the bio back but not the emoji status.
+    /// The emoji status this run last set, while it is known to be in place.
+    #[must_use]
+    pub fn emoji_status(&self) -> Option<&EmojiStatus> {
+        self.emoji_status.as_ref()
+    }
+
+    /// Records how `change` went. After a failure the part it changed is unknown: a write
+    /// may have landed, a restore may have put the bio back but not the emoji status.
     pub fn record(&mut self, change: Change, succeeded: bool) {
-        self.0 = match change {
-            Change::Write(bio) if succeeded => Some(bio),
-            _ => None,
-        };
+        match change {
+            Change::Write(bio) => self.bio = succeeded.then_some(bio),
+            Change::SetEmojiStatus(status) => self.emoji_status = succeeded.then_some(status),
+            Change::RestoreEmojiStatus => self.emoji_status = None,
+            Change::Restore => *self = Self::default(),
+        }
     }
 }
 
@@ -200,6 +317,10 @@ pub fn retry_delay(base: Duration, error: &TelegramError) -> Duration {
 
 //region Unit Tests
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "tests fail loudly on a bad fixture"
+)]
 mod tests {
     use super::*;
 
@@ -302,71 +423,292 @@ mod tests {
         assert_eq!(listening.track(), Some(&track("One")));
     }
 
+    /// A moment in Unix seconds.
+    const NOW: i64 = 1_000_000;
+
+    const NOTHING_SAVED: Saved = Saved {
+        any: false,
+        emoji_status: false,
+    };
+    const BIO_SAVED: Saved = Saved {
+        any: true,
+        emoji_status: false,
+    };
+    const ALL_SAVED: Saved = Saved {
+        any: true,
+        emoji_status: true,
+    };
+
+    fn emoji(id: &str) -> CustomEmojiId {
+        CustomEmojiId::parse(id).unwrap()
+    }
+
+    fn wanted(bio: &str, emoji_id: Option<&str>) -> Wanted {
+        Wanted {
+            bio: bio.to_owned(),
+            emoji: emoji_id.map(emoji),
+        }
+    }
+
+    fn written(bio: Option<&str>, status: Option<EmojiStatus>) -> Written {
+        let mut written = Written::default();
+        if let Some(bio) = bio {
+            written.record(Change::Write(bio.to_owned()), true);
+        }
+        if let Some(status) = status {
+            written.record(Change::SetEmojiStatus(status), true);
+        }
+        written
+    }
+
+    fn app_status(id: &str, expires_at: i64) -> EmojiStatus {
+        EmojiStatus {
+            custom_emoji_id: emoji(id),
+            expires_at: Some(expires_at),
+        }
+    }
+
     #[test]
     fn new_text_is_written() {
         assert_eq!(
-            next_change(Some("🎧 A — B"), None, false),
+            next_change(
+                Some(&wanted("🎧 A — B", None)),
+                &Written::default(),
+                NOTHING_SAVED,
+                NOW
+            ),
             Some(Change::Write("🎧 A — B".to_owned()))
         );
         assert_eq!(
-            next_change(Some("🎧 A — C"), Some("🎧 A — B"), true),
+            next_change(
+                Some(&wanted("🎧 A — C", None)),
+                &written(Some("🎧 A — B"), None),
+                BIO_SAVED,
+                NOW
+            ),
             Some(Change::Write("🎧 A — C".to_owned()))
         );
     }
 
     #[test]
     fn text_already_written_is_not_written_again() {
-        assert_eq!(next_change(Some("🎧 A — B"), Some("🎧 A — B"), true), None);
+        assert_eq!(
+            next_change(
+                Some(&wanted("🎧 A — B", None)),
+                &written(Some("🎧 A — B"), None),
+                BIO_SAVED,
+                NOW
+            ),
+            None
+        );
     }
 
     #[test]
     fn end_of_session_restores_the_users_own() {
         assert_eq!(
-            next_change(None, Some("🎧 A — B"), true),
+            next_change(None, &written(Some("🎧 A — B"), None), BIO_SAVED, NOW),
             Some(Change::Restore)
         );
     }
 
     #[test]
     fn stale_profile_from_an_earlier_run_is_restored() {
-        assert_eq!(next_change(None, None, true), Some(Change::Restore));
+        assert_eq!(
+            next_change(None, &Written::default(), BIO_SAVED, NOW),
+            Some(Change::Restore)
+        );
     }
 
     #[test]
     fn nothing_to_do_between_sessions_with_nothing_saved() {
-        assert_eq!(next_change(None, None, false), None);
+        assert_eq!(
+            next_change(None, &Written::default(), NOTHING_SAVED, NOW),
+            None
+        );
+    }
+
+    #[test]
+    fn emoji_status_is_set_after_the_bio_for_the_lifetime() {
+        let wanted = wanted("🎧 A", Some("7"));
+        assert_eq!(
+            next_change(Some(&wanted), &Written::default(), NOTHING_SAVED, NOW),
+            Some(Change::Write("🎧 A".to_owned()))
+        );
+        assert_eq!(
+            next_change(Some(&wanted), &written(Some("🎧 A"), None), BIO_SAVED, NOW),
+            Some(Change::SetEmojiStatus(app_status(
+                "7",
+                NOW + EMOJI_STATUS_LIFETIME_SECS
+            )))
+        );
+    }
+
+    #[test]
+    fn emoji_status_is_renewed_only_once_close_to_its_expiry() {
+        let wanted = wanted("🎧 A", Some("7"));
+        let set_at = NOW - EMOJI_STATUS_LIFETIME_SECS + EMOJI_STATUS_RENEWAL_SECS;
+        let fresh = written(
+            Some("🎧 A"),
+            Some(app_status("7", set_at + EMOJI_STATUS_LIFETIME_SECS + 1)),
+        );
+        assert_eq!(next_change(Some(&wanted), &fresh, ALL_SAVED, NOW), None);
+        let due = written(
+            Some("🎧 A"),
+            Some(app_status("7", set_at + EMOJI_STATUS_LIFETIME_SECS)),
+        );
+        assert_eq!(
+            next_change(Some(&wanted), &due, ALL_SAVED, NOW),
+            Some(Change::SetEmojiStatus(app_status(
+                "7",
+                NOW + EMOJI_STATUS_LIFETIME_SECS
+            )))
+        );
+    }
+
+    #[test]
+    fn another_emoji_is_set_at_once() {
+        let current = written(Some("🎧 A"), Some(app_status("7", NOW + 500)));
+        assert_eq!(
+            next_change(Some(&wanted("🎧 A", Some("8"))), &current, ALL_SAVED, NOW),
+            Some(Change::SetEmojiStatus(app_status(
+                "8",
+                NOW + EMOJI_STATUS_LIFETIME_SECS
+            )))
+        );
+    }
+
+    #[test]
+    fn no_emoji_wanted_puts_the_users_own_status_back_and_keeps_the_bio() {
+        let current = written(Some("🎧 A"), Some(app_status("7", NOW + 500)));
+        assert_eq!(
+            next_change(Some(&wanted("🎧 A", None)), &current, ALL_SAVED, NOW),
+            Some(Change::RestoreEmojiStatus)
+        );
+        assert_eq!(
+            next_change(Some(&wanted("🎧 A", None)), &current, BIO_SAVED, NOW),
+            None
+        );
     }
 
     #[test]
     fn failed_write_is_written_again_on_return_to_the_earlier_track() {
-        let mut written = Written::default();
-        written.record(Change::Write("🎧 A".to_owned()), true);
+        let mut written = written(Some("🎧 A"), None);
         // The write of B may have landed even though it failed.
         written.record(Change::Write("🎧 B".to_owned()), false);
         assert_eq!(
-            next_change(Some("🎧 A"), written.text(), true),
+            next_change(Some(&wanted("🎧 A", None)), &written, BIO_SAVED, NOW),
             Some(Change::Write("🎧 A".to_owned()))
         );
+    }
+
+    #[test]
+    fn failed_emoji_status_is_set_again_and_keeps_the_bio_known() {
+        let mut written = written(Some("🎧 A"), Some(app_status("7", NOW + 500)));
+        written.record(Change::SetEmojiStatus(app_status("8", NOW + 600)), false);
+        assert_eq!(written.bio(), Some("🎧 A"));
+        assert_eq!(written.emoji_status(), None);
     }
 
     #[test]
     fn half_done_restore_writes_the_track_again_when_it_resumes() {
-        let mut written = Written::default();
-        written.record(Change::Write("🎧 A".to_owned()), true);
+        let mut written = written(Some("🎧 A"), None);
         // The bio came back, the emoji status did not.
         written.record(Change::Restore, false);
         assert_eq!(
-            next_change(Some("🎧 A"), written.text(), true),
+            next_change(Some(&wanted("🎧 A", None)), &written, ALL_SAVED, NOW),
             Some(Change::Write("🎧 A".to_owned()))
         );
     }
 
     #[test]
-    fn successful_restore_forgets_the_text() {
-        let mut written = Written::default();
-        written.record(Change::Write("🎧 A".to_owned()), true);
+    fn successful_restore_forgets_the_text_and_the_status() {
+        let mut written = written(Some("🎧 A"), Some(app_status("7", NOW + 500)));
         written.record(Change::Restore, true);
-        assert_eq!(written.text(), None);
+        assert_eq!(written.bio(), None);
+        assert_eq!(written.emoji_status(), None);
+    }
+
+    #[test]
+    fn restoring_the_emoji_status_keeps_the_bio_known() {
+        let mut written = written(Some("🎧 A"), Some(app_status("7", NOW + 500)));
+        written.record(Change::RestoreEmojiStatus, true);
+        assert_eq!(written.bio(), Some("🎧 A"));
+        assert_eq!(written.emoji_status(), None);
+    }
+
+    fn pool(ids: &[&str]) -> Vec<CustomEmojiId> {
+        ids.iter().map(|id| emoji(id)).collect()
+    }
+
+    #[test]
+    fn no_emoji_between_sessions_or_from_an_empty_pool() {
+        let start = Instant::now();
+        let mut pick = EmojiPick::default();
+        pick.follow(false, &pool(&["1"]), None, start, 0);
+        assert_eq!(pick.emoji(), None);
+        pick.follow(true, &[], None, start, 0);
+        assert_eq!(pick.emoji(), None);
+    }
+
+    #[test]
+    fn the_pick_is_kept_for_the_session() {
+        let start = Instant::now();
+        let mut pick = EmojiPick::default();
+        let ids = pool(&["1", "2", "3"]);
+        pick.follow(true, &ids, None, start, 1);
+        assert_eq!(pick.emoji(), Some(&emoji("2")));
+        pick.follow(true, &ids, None, start + Duration::from_secs(3600), 2);
+        assert_eq!(pick.emoji(), Some(&emoji("2")));
+    }
+
+    #[test]
+    fn a_new_session_picks_again() {
+        let start = Instant::now();
+        let mut pick = EmojiPick::default();
+        let ids = pool(&["1", "2"]);
+        pick.follow(true, &ids, None, start, 0);
+        pick.follow(false, &ids, None, start, 0);
+        pick.follow(true, &ids, None, start, 1);
+        assert_eq!(pick.emoji(), Some(&emoji("2")));
+    }
+
+    #[test]
+    fn an_emoji_taken_out_of_the_pool_is_replaced() {
+        let start = Instant::now();
+        let mut pick = EmojiPick::default();
+        pick.follow(true, &pool(&["1", "2"]), None, start, 0);
+        pick.follow(true, &pool(&["2", "3"]), None, start, 0);
+        assert_eq!(pick.emoji(), Some(&emoji("2")));
+    }
+
+    #[test]
+    fn every_n_minutes_picks_another_once_the_time_is_up() {
+        let start = Instant::now();
+        let every = Some(Duration::from_secs(300));
+        let mut pick = EmojiPick::default();
+        let ids = pool(&["1", "2"]);
+        pick.follow(true, &ids, every, start, 0);
+        pick.follow(true, &ids, every, start + Duration::from_secs(299), 0);
+        assert_eq!(pick.emoji(), Some(&emoji("1")));
+        // The same random number would pick 1 again: the last one is left out.
+        pick.follow(true, &ids, every, start + Duration::from_secs(300), 0);
+        assert_eq!(pick.emoji(), Some(&emoji("2")));
+    }
+
+    #[test]
+    fn a_pool_of_one_picks_it_again() {
+        let start = Instant::now();
+        let every = Some(Duration::from_secs(300));
+        let mut pick = EmojiPick::default();
+        pick.follow(true, &pool(&["1"]), every, start, 5);
+        pick.follow(
+            true,
+            &pool(&["1"]),
+            every,
+            start + Duration::from_secs(300),
+            5,
+        );
+        assert_eq!(pick.emoji(), Some(&emoji("1")));
     }
 
     #[test]

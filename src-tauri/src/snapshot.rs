@@ -7,6 +7,7 @@ use crate::listening::Status;
 use crate::media::{MediaSession, PlaybackStatus};
 use crate::problem::Problem;
 use crate::settings::KnownPlayer;
+use crate::telegram::EmojiStatus;
 
 /// The engine as the windows show it. Sent to them as JSON, in camelCase.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -24,8 +25,20 @@ pub struct Snapshot {
     pub track: Option<ShownTrack>,
     /// The text in the bio, while broadcasting.
     pub bio: Option<String>,
+    /// The app's emoji status, while broadcasting with one set.
+    pub emoji_status: Option<ShownEmojiStatus>,
     /// The allowed players, in the order first seen, each with what it is doing.
     pub players: Vec<Player>,
+}
+
+/// The app's emoji status and when it expires unless set again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShownEmojiStatus {
+    /// The custom emoji id.
+    pub custom_emoji_id: String,
+    /// When it expires, in Unix seconds.
+    pub expires_at: i64,
 }
 
 /// A track and the player it is in.
@@ -69,6 +82,8 @@ pub struct Broadcast<'a> {
     pub session: &'a MediaSession,
     /// The text in the bio.
     pub bio: &'a str,
+    /// The app's emoji status, while one is set.
+    pub emoji_status: Option<&'a EmojiStatus>,
 }
 
 /// What the engine is doing, apart from what plays.
@@ -134,6 +149,12 @@ impl Snapshot {
                 player: name_of(&session.app_id),
             }),
             bio: broadcast.map(|b| b.bio.to_owned()),
+            emoji_status: broadcast.and_then(|b| b.emoji_status).and_then(|status| {
+                status.expires_at.map(|expires_at| ShownEmojiStatus {
+                    custom_emoji_id: status.custom_emoji_id.as_str().to_owned(),
+                    expires_at,
+                })
+            }),
             players: players
                 .iter()
                 .filter(|player| player.allowed)
@@ -244,6 +265,7 @@ mod tests {
         let broadcast = Broadcast {
             session: &sessions[0],
             bio: "🎧 M83 — Midnight City",
+            emoji_status: None,
         };
         let players = [known("Spotify.exe", "Spotify", true)];
         let snapshot = Snapshot::new(
@@ -309,12 +331,41 @@ mod tests {
     }
 
     #[test]
+    fn emoji_status_is_shown_with_its_expiry() {
+        let sessions = [session("Spotify.exe", PlaybackStatus::Playing, "Song")];
+        let status = EmojiStatus {
+            custom_emoji_id: crate::telegram::CustomEmojiId::parse("5368324170671202286").unwrap(),
+            expires_at: Some(1_700_000_600),
+        };
+        let broadcast = Broadcast {
+            session: &sessions[0],
+            bio: "🎧 M83 — Song",
+            emoji_status: Some(&status),
+        };
+        let json = serde_json::to_value(Snapshot::new(
+            condition(Status::Broadcasting),
+            &[],
+            &sessions,
+            None,
+            Some(broadcast),
+        ));
+        assert_eq!(
+            json.ok().map(|json| json["emojiStatus"].clone()),
+            Some(serde_json::json!({
+                "customEmojiId": "5368324170671202286",
+                "expiresAt": 1_700_000_600,
+            }))
+        );
+    }
+
+    #[test]
     fn broadcast_track_stays_shown_after_its_player_stopped() {
         let stopped = session("Spotify.exe", PlaybackStatus::Stopped, "Midnight City");
         let paused = session("vlc.exe", PlaybackStatus::Paused, "Other song");
         let broadcast = Broadcast {
             session: &stopped,
             bio: "🎧 M83 — Midnight City",
+            emoji_status: None,
         };
         let snapshot = Snapshot::new(
             condition(Status::Broadcasting),
@@ -394,6 +445,7 @@ mod tests {
                 "problem": null,
                 "track": { "title": "Song", "artist": "M83", "player": "Spotify" },
                 "bio": null,
+                "emojiStatus": null,
                 "players": [{ "name": "Spotify", "state": "paused" }],
             }))
         );

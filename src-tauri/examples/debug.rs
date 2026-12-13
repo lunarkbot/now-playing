@@ -301,6 +301,7 @@ fn status() -> Result<(), CliError> {
         original_bio,
         original_emoji_status,
         written_bio,
+        written_emoji_status,
     } = file.load()?;
     println!("state file:      {}", file.path().display());
     println!("token stored:    {}", BotToken::load()?.is_some());
@@ -311,6 +312,7 @@ fn status() -> Result<(), CliError> {
     println!("saved bio:       {original_bio:?}");
     println!("saved status:    {original_emoji_status:?}");
     println!("written bio:     {written_bio:?}");
+    println!("written status:  {written_emoji_status:?}");
     Ok(())
 }
 
