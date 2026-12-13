@@ -37,12 +37,11 @@ pub enum Status {
     Error,
 }
 
-/// The status, from whether a session is on, whether the user paused broadcasting, whether
-/// the last call to Telegram failed and whether the Business connection lets the bot write
-/// the bio. An error wins: a pause still needs the user's own bio put back.
+/// The status, from whether a session is on, whether the user paused broadcasting and
+/// whether something is wrong. An error wins: a pause still needs the user's own bio put back.
 #[must_use]
-pub fn status(in_session: bool, paused: bool, failing: bool, can_write_bio: bool) -> Status {
-    if failing || !can_write_bio {
+pub fn status(in_session: bool, paused: bool, failing: bool) -> Status {
+    if failing {
         Status::Error
     } else if paused {
         Status::Paused
@@ -230,23 +229,21 @@ mod tests {
 
     #[test]
     fn status_follows_the_session() {
-        assert_eq!(status(true, false, false, true), Status::Broadcasting);
-        assert_eq!(status(false, false, false, true), Status::Idle);
+        assert_eq!(status(true, false, false), Status::Broadcasting);
+        assert_eq!(status(false, false, false), Status::Idle);
     }
 
     #[test]
     fn pause_wins_over_a_session() {
-        assert_eq!(status(true, true, false, true), Status::Paused);
-        assert_eq!(status(false, true, false, true), Status::Paused);
+        assert_eq!(status(true, true, false), Status::Paused);
+        assert_eq!(status(false, true, false), Status::Paused);
     }
 
     #[test]
-    fn failure_or_a_lost_bio_right_is_an_error_even_between_sessions() {
-        assert_eq!(status(true, false, true, true), Status::Error);
-        assert_eq!(status(false, false, true, true), Status::Error);
-        assert_eq!(status(true, false, false, false), Status::Error);
-        assert_eq!(status(false, false, false, false), Status::Error);
-        assert_eq!(status(false, true, true, true), Status::Error);
+    fn a_problem_is_an_error_even_between_sessions_or_paused() {
+        assert_eq!(status(true, false, true), Status::Error);
+        assert_eq!(status(false, false, true), Status::Error);
+        assert_eq!(status(false, true, true), Status::Error);
     }
 
     #[test]

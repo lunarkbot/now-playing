@@ -1,6 +1,15 @@
 /** What the app is doing. */
 export type Status = 'broadcasting' | 'idle' | 'paused' | 'error';
 
+/** What is wrong while the status is an error: `Problem` in `src-tauri/src/problem.rs`. */
+export type Problem =
+    | 'internal'
+    | 'tokenRejected'
+    | 'businessDisconnected'
+    | 'noBioRight'
+    | 'offline'
+    | 'refused';
+
 /** What a player is doing. */
 export type PlayerState = 'playing' | 'paused' | 'idle';
 
@@ -25,6 +34,8 @@ export interface Snapshot {
     readonly paused: boolean;
     /** The user's own bio and emoji status are in place. */
     readonly restored: boolean;
+    /** What is wrong, while `status` is an error. */
+    readonly problem: Problem | null;
     /** The track broadcast; else the one playing, or else one paused. */
     readonly track: ShownTrack | null;
     /** The text in the bio, while broadcasting. */
@@ -34,6 +45,14 @@ export interface Snapshot {
 
 const STATUSES: readonly Status[] = ['broadcasting', 'idle', 'paused', 'error'];
 const PLAYER_STATES: readonly PlayerState[] = ['playing', 'paused', 'idle'];
+const PROBLEMS: readonly Problem[] = [
+    'internal',
+    'tokenRejected',
+    'businessDisconnected',
+    'noBioRight',
+    'offline',
+    'refused',
+];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -84,6 +103,14 @@ export function parseSnapshot(value: unknown): Snapshot | Error {
     if (typeof paused !== 'boolean' || typeof restored !== 'boolean') {
         return new Error('paused and restored need to be booleans');
     }
+    const rawProblem = value['problem'];
+    const problem =
+        rawProblem === null
+            ? null
+            : PROBLEMS.find((known) => known === rawProblem);
+    if (problem === undefined) {
+        return new Error('problem is neither a known problem nor null');
+    }
     const track = parseTrack(value['track']);
     if (track instanceof Error) {
         return track;
@@ -104,5 +131,5 @@ export function parseSnapshot(value: unknown): Snapshot | Error {
         }
         players.push(player);
     }
-    return { status, paused, restored, track, bio, players };
+    return { status, paused, restored, problem, track, bio, players };
 }

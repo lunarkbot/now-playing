@@ -7,6 +7,7 @@ const SENT = {
     status: 'broadcasting',
     paused: false,
     restored: false,
+    problem: null,
     track: { title: 'Midnight City', artist: 'M83', player: 'Spotify' },
     bio: '🎧 M83 — Midnight City',
     players: [
@@ -20,11 +21,22 @@ describe('parseSnapshot', () => {
         expect(parseSnapshot(SENT)).toEqual(SENT);
     });
 
+    it('reads a snapshot in error', () => {
+        const error = {
+            ...SENT,
+            status: 'error',
+            problem: 'tokenRejected',
+            bio: null,
+        };
+        expect(parseSnapshot(error)).toEqual(error);
+    });
+
     it('reads a snapshot with nothing playing', () => {
         const idle = {
             status: 'idle',
             paused: false,
             restored: true,
+            problem: null,
             track: null,
             bio: null,
             players: [],
@@ -43,6 +55,8 @@ describe('parseSnapshot', () => {
         ['a numeric bio', { ...SENT, bio: 22 }],
         ['paused missing', { ...SENT, paused: undefined }],
         ['restored as a string', { ...SENT, restored: 'yes' }],
+        ['an unknown problem', { ...SENT, status: 'error', problem: 'down' }],
+        ['problem missing', { ...SENT, problem: undefined }],
         ['players missing', { ...SENT, players: undefined }],
         [
             'a player in an unknown state',

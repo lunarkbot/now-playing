@@ -8,6 +8,7 @@ pub mod engine;
 pub mod flyout;
 pub mod listening;
 pub mod media;
+pub mod problem;
 pub mod profile;
 pub mod snapshot;
 pub mod state;
@@ -34,6 +35,7 @@ pub fn run() {
             commands::flyout::fit_flyout,
             commands::flyout::get_snapshot,
             commands::flyout::quit,
+            commands::flyout::retry,
             commands::flyout::set_broadcasting_paused,
             commands::window::apply_window_backdrop,
         ])

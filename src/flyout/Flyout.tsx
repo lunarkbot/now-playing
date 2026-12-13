@@ -1,13 +1,29 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Check, Pause, Play, Power } from 'lucide-react';
-import { useRef } from 'react';
+import {
+    Check,
+    CircleAlert,
+    Copy,
+    Info,
+    Pause,
+    Play,
+    Power,
+    RotateCw,
+} from 'lucide-react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 
 import { AppMark, Bars } from '@/components/AppGlyph.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import { Pill } from '@/components/ui/pill.tsx';
 import { cn } from '@/lib/utils.ts';
 
-import type { Player, ShownTrack, Snapshot, Status } from './snapshot.ts';
+import { copyText } from './copyText.ts';
+import type {
+    Player,
+    Problem,
+    ShownTrack,
+    Snapshot,
+    Status,
+} from './snapshot.ts';
 import { useFitWindow } from './useFitWindow.ts';
 import { useSnapshot } from './useSnapshot.ts';
 
@@ -22,6 +38,36 @@ const STATUS_PILLS: Record<
     idle: { label: 'Idle', tone: 'neutral' },
     paused: { label: 'Paused', tone: 'neutral' },
     error: { label: 'Error', tone: 'error' },
+};
+
+/** How long the copy button shows its check mark. */
+const COPIED_FOR_MS = 1500;
+
+const PROBLEMS: Record<Problem, { title: string; detail: string }> = {
+    tokenRejected: {
+        title: "Can't reach your bot",
+        detail: 'Telegram rejected the token. It may have been revoked in BotFather.',
+    },
+    offline: {
+        title: "Can't reach your bot",
+        detail: "Telegram can't be reached. Check your internet connection.",
+    },
+    refused: {
+        title: "Can't reach your bot",
+        detail: 'Telegram refused the last change. The app keeps trying.',
+    },
+    businessDisconnected: {
+        title: "Can't change your bio",
+        detail: 'The bot is disconnected in Telegram Business. Connect it again in Telegram Business › Chatbots.',
+    },
+    noBioRight: {
+        title: "Can't change your bio",
+        detail: 'The bot may not edit your bio. Allow it in Telegram Business › Chatbots.',
+    },
+    internal: {
+        title: 'Something went wrong',
+        detail: 'The app could not read or save its own data, or the media controls of Windows.',
+    },
 };
 
 const PLAYER_STATES: Record<Player['state'], string> = {
@@ -75,31 +121,52 @@ export function Flyout() {
 }
 
 function Body({ snapshot }: { snapshot: Snapshot }) {
-    const { paused } = snapshot;
+    const { paused, problem } = snapshot;
+    const failing = snapshot.status === 'error';
     return (
         <>
+            {problem !== null && <ProblemAlert problem={problem} />}
             {snapshot.track === null ? (
                 <p className="text-muted-foreground">Nothing is playing.</p>
             ) : (
                 <TrackCard
                     track={snapshot.track}
                     bio={snapshot.bio}
-                    restored={snapshot.restored}
+                    note={
+                        failing
+                            ? 'unreachable'
+                            : snapshot.restored
+                              ? 'restored'
+                              : null
+                    }
                 />
             )}
-            <Button
-                variant={paused ? 'primary' : 'outline'}
-                size="lg"
-                className="w-full"
-                onClick={() => {
-                    invoke('set_broadcasting_paused', {
-                        paused: !paused,
-                    }).catch(reportFailure('set_broadcasting_paused'));
-                }}
-            >
-                {paused ? <Play className="fill-current" /> : <Pause />}
-                {paused ? 'Resume broadcasting' : 'Pause broadcasting'}
-            </Button>
+            {failing ? (
+                <Button
+                    size="lg"
+                    className="w-full"
+                    onClick={() => {
+                        invoke('retry').catch(reportFailure('retry'));
+                    }}
+                >
+                    <RotateCw />
+                    Try again
+                </Button>
+            ) : (
+                <Button
+                    variant={paused ? 'primary' : 'outline'}
+                    size="lg"
+                    className="w-full"
+                    onClick={() => {
+                        invoke('set_broadcasting_paused', {
+                            paused: !paused,
+                        }).catch(reportFailure('set_broadcasting_paused'));
+                    }}
+                >
+                    {paused ? <Play className="fill-current" /> : <Pause />}
+                    {paused ? 'Resume broadcasting' : 'Pause broadcasting'}
+                </Button>
+            )}
             {snapshot.players.length > 0 && (
                 <Players players={snapshot.players} />
             )}
@@ -107,50 +174,147 @@ function Body({ snapshot }: { snapshot: Snapshot }) {
     );
 }
 
+function ProblemAlert({ problem }: { problem: Problem }) {
+    const { title, detail } = PROBLEMS[problem];
+    return (
+        <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-[8px] bg-error-subtle px-3 py-2.5 text-error-subtle-foreground"
+        >
+            <CircleAlert className="size-4 shrink-0" />
+            <div className="flex flex-col gap-0.5">
+                <span className="font-semibold">{title}</span>
+                <span className="text-xs leading-[17px]">{detail}</span>
+            </div>
+        </div>
+    );
+}
+
 function TrackCard({
     track,
     bio,
-    restored,
+    note,
 }: {
     track: ShownTrack;
     bio: string | null;
-    restored: boolean;
+    /** The line under the track when nothing is broadcast. */
+    note: 'restored' | 'unreachable' | null;
 }) {
     return (
         <section className="flex flex-col gap-2.5 rounded-[8px] border border-border bg-well p-3">
-            <div
-                className={cn(
-                    'flex min-w-0 items-center gap-3',
-                    bio === null && 'opacity-55',
-                )}
-            >
-                <div className="flex size-[52px] shrink-0 items-center justify-center rounded-[8px] bg-secondary text-primary-subtle-foreground">
-                    <Bars size={26} />
-                </div>
-                <div className="flex min-w-0 flex-1 flex-col gap-px">
-                    <span className="truncate text-[14px] font-semibold">
-                        {track.title}
-                    </span>
-                    {track.artist !== '' && (
-                        <span className="truncate text-muted-foreground">
-                            {track.artist}
-                        </span>
-                    )}
-                    <span className="text-xs text-muted-foreground">
-                        from {track.player}
-                    </span>
-                </div>
+            <div className="flex items-center gap-2">
+                <TrackSummary track={track} dimmed={bio === null} />
+                <CopyButton text={copyText(track)} />
             </div>
             {bio !== null && <BioPreview bio={bio} />}
-            {bio === null && restored && (
-                <div className="flex min-h-7 items-center gap-2 border-t border-border pt-1.5 text-xs text-muted-foreground">
-                    <Check className="size-3.5 shrink-0" />
-                    <span>
-                        Your own bio and emoji status are back in place.
-                    </span>
-                </div>
+            {bio === null && note === 'restored' && (
+                <Note icon={<Check className="size-3.5 shrink-0" />}>
+                    Your own bio and emoji status are back in place.
+                </Note>
+            )}
+            {bio === null && note === 'unreachable' && (
+                <Note icon={<Info className="size-3.5 shrink-0" />}>
+                    Nothing is being sent until the bot is reachable.
+                </Note>
             )}
         </section>
+    );
+}
+
+function Note({ icon, children }: { icon: ReactNode; children: ReactNode }) {
+    return (
+        <div className="flex min-h-7 items-center gap-2 border-t border-border pt-1.5 text-xs text-muted-foreground">
+            {icon}
+            <span>{children}</span>
+        </div>
+    );
+}
+
+/** Puts `text` on the clipboard; a check mark and "Copied" answer for a moment. */
+function CopyButton({ text }: { text: string }) {
+    const [copied, setCopied] = useState(false);
+
+    useEffect(() => {
+        if (!copied) {
+            return;
+        }
+        const timer = setTimeout(() => {
+            setCopied(false);
+        }, COPIED_FOR_MS);
+        return () => {
+            clearTimeout(timer);
+        };
+    }, [copied]);
+
+    return (
+        <button
+            type="button"
+            aria-label={copied ? 'Copied' : 'Copy artist and title'}
+            title={copied ? undefined : 'Copy artist and title'}
+            className={cn(
+                'relative flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring',
+                copied &&
+                    'bg-accent text-primary-subtle-foreground hover:text-primary-subtle-foreground',
+            )}
+            onClick={() => {
+                navigator.clipboard
+                    .writeText(text)
+                    .then(() => {
+                        setCopied(true);
+                    })
+                    .catch((error: unknown) => {
+                        console.error('Could not copy the track:', error);
+                    });
+            }}
+        >
+            {copied ? (
+                <Check className="size-4" strokeWidth={2.5} />
+            ) : (
+                <Copy className="size-4" />
+            )}
+            {copied && (
+                <span
+                    role="status"
+                    className="absolute right-[-4px] bottom-[calc(100%+6px)] rounded-[6px] bg-foreground px-2 py-1 text-[11.5px] leading-4 font-medium whitespace-nowrap text-card"
+                >
+                    Copied
+                </span>
+            )}
+        </button>
+    );
+}
+
+function TrackSummary({
+    track,
+    dimmed,
+}: {
+    track: ShownTrack;
+    dimmed: boolean;
+}) {
+    return (
+        <div
+            className={cn(
+                'flex min-w-0 flex-1 items-center gap-3',
+                dimmed && 'opacity-55',
+            )}
+        >
+            <div className="flex size-[52px] shrink-0 items-center justify-center rounded-[8px] bg-secondary text-primary-subtle-foreground">
+                <Bars size={26} />
+            </div>
+            <div className="flex min-w-0 flex-1 flex-col gap-px">
+                <span className="truncate text-[14px] font-semibold">
+                    {track.title}
+                </span>
+                {track.artist !== '' && (
+                    <span className="truncate text-muted-foreground">
+                        {track.artist}
+                    </span>
+                )}
+                <span className="text-xs text-muted-foreground">
+                    from {track.player}
+                </span>
+            </div>
+        </div>
     );
 }
 

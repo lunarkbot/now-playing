@@ -1,12 +1,12 @@
 //! The engine: follows the allowed players and the bot for the life of the app, and keeps the
 //! owner's bio in step with what plays.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use tauri::async_runtime;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 
 use crate::listening::{
@@ -14,6 +14,7 @@ use crate::listening::{
 };
 use crate::media::smtc::{MediaError, Smtc};
 use crate::media::{AllowList, MediaSession, now_playing};
+use crate::problem::Problem;
 use crate::profile;
 use crate::snapshot::{Broadcast, Snapshot};
 use crate::state::{State, StateError, StateFile};
@@ -51,7 +52,20 @@ enum StartError {
     Media(#[from] MediaError),
 }
 
+impl StartError {
+    /// What the flyout shows for it; `None` for a setup not done yet, which is no error.
+    fn problem(&self) -> Option<Problem> {
+        match self {
+            Self::NoToken | Self::NoOwner => None,
+            Self::Telegram(error) => Some(Problem::of_telegram(error)),
+            Self::Token(_) | Self::State(_) | Self::Media(_) => Some(Problem::Internal),
+        }
+    }
+}
+
 enum Command {
+    /// Try again now what failed: open the engine, call Telegram, write the profile.
+    Retry,
     /// Put the user's own profile back, answer, and stop.
     Stop(oneshot::Sender<()>),
 }
@@ -70,7 +84,7 @@ impl Engine {
     #[must_use]
     pub fn start() -> Self {
         let (commands, receiver) = mpsc::channel(1);
-        let (publish, snapshot) = watch::channel(Snapshot::empty(Status::Idle));
+        let (publish, snapshot) = watch::channel(Snapshot::empty(None));
         let (paused, pause_requests) = watch::channel(false);
         async_runtime::spawn(run(receiver, pause_requests, publish));
         Self {
@@ -95,6 +109,11 @@ impl Engine {
             *current = paused;
             changed
         });
+    }
+
+    /// Tries again at once what failed. A retry already waiting makes this one redundant.
+    pub fn retry(&self) {
+        let _ = self.commands.try_send(Command::Retry);
     }
 
     /// Marks the engine as stopping. Returns `false` if it already was.
@@ -124,22 +143,31 @@ async fn run(
     mut pause_requests: watch::Receiver<bool>,
     publish: watch::Sender<Snapshot>,
 ) {
-    let mut core = match Core::open().await {
-        Ok(core) => core,
-        Err(error) => {
-            if !matches!(error, StartError::NoToken | StartError::NoOwner) {
-                publish.send_replace(Snapshot::empty(Status::Error));
+    let mut core = loop {
+        match Core::open().await {
+            Ok(core) => break core,
+            Err(error) => {
+                eprintln!("Now Playing Status is idle: {error}");
+                publish.send_replace(Snapshot::empty(error.problem()));
+                match commands.recv().await {
+                    Some(Command::Retry) => {}
+                    Some(Command::Stop(reply)) => {
+                        let _ = reply.send(());
+                        return;
+                    }
+                    None => return,
+                }
             }
-            eprintln!("Now Playing Status is idle: {error}");
-            return;
         }
     };
+    core.paused = *pause_requests.borrow_and_update();
     let (updates_sender, mut updates) = mpsc::channel(1);
     let poller = async_runtime::spawn(poll_updates(
         Arc::clone(&core.bot),
         core.state.update_offset,
         updates_sender,
-        Arc::clone(&core.poll_failing),
+        Arc::clone(&core.poll_problem),
+        Arc::clone(&core.wake_poller),
     ));
     let mut tick = tokio::time::interval(POLL_INTERVAL);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -149,14 +177,24 @@ async fn run(
         // connection behind a write that would use the old one.
         tokio::select! {
             biased;
-            command = commands.recv() => {
-                poller.abort();
-                core.restore().await;
-                if let Some(Command::Stop(reply)) = command {
-                    let _ = reply.send(());
+            command = commands.recv() => match command {
+                Some(Command::Retry) => {
+                    core.pacer.reset();
+                    core.wake_poller.notify_waiters();
+                    core.follow_playback().await;
                 }
-                return;
-            }
+                Some(Command::Stop(reply)) => {
+                    poller.abort();
+                    core.restore().await;
+                    let _ = reply.send(());
+                    return;
+                }
+                None => {
+                    poller.abort();
+                    core.restore().await;
+                    return;
+                }
+            },
             Ok(()) = pause_requests.changed() => {
                 core.paused = *pause_requests.borrow_and_update();
                 core.pacer.skip_gap();
@@ -191,10 +229,12 @@ struct Core {
     paused: bool,
     pacer: Pacer,
     written: Written,
-    /// The last profile write or restore failed.
-    write_failing: bool,
-    /// The last `getUpdates` failed; set by the poller.
-    poll_failing: Arc<AtomicBool>,
+    /// Why the last profile write or restore failed.
+    write_problem: Option<Problem>,
+    /// Why the last `getUpdates` failed; set by the poller.
+    poll_problem: Arc<Mutex<Option<Problem>>>,
+    /// Cuts short the poller's wait after a failure.
+    wake_poller: Arc<Notify>,
 }
 
 impl Core {
@@ -222,17 +262,18 @@ impl Core {
             paused: false,
             pacer: Pacer::default(),
             written: Written::default(),
-            write_failing: false,
-            poll_failing: Arc::new(AtomicBool::new(false)),
+            write_problem: None,
+            poll_problem: Arc::new(Mutex::new(None)),
+            wake_poller: Arc::new(Notify::new()),
         })
     }
 
     fn snapshot(&self) -> Snapshot {
+        let problem = self.problem();
         let status = status(
             self.listening.track().is_some(),
             self.paused,
-            self.write_failing || self.poll_failing.load(Ordering::Relaxed),
-            profile::can_write_bio(&self.state),
+            problem.is_some(),
         );
         let wanted = self.wanted_bio();
         let broadcast = match (status, self.listening.session(), wanted.as_deref()) {
@@ -243,9 +284,25 @@ impl Core {
             status,
             self.paused,
             !self.saved(),
+            problem,
             &self.sessions,
             broadcast,
         )
+    }
+
+    /// The weightiest thing wrong now, if any.
+    fn problem(&self) -> Option<Problem> {
+        let polled = *self
+            .poll_problem
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let link = profile::check_bio_link(&self.state)
+            .err()
+            .map(|error| Problem::of_profile(&error));
+        [self.write_problem, polled, link]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// The bio the profile should show: the session's track, unless broadcasting is paused.
@@ -269,7 +326,7 @@ impl Core {
         let wanted = self.wanted_bio();
         let Some(change) = next_change(wanted.as_deref(), self.written.text(), self.saved()) else {
             // Nothing is left to write, so an earlier failure no longer stands.
-            self.write_failing = false;
+            self.write_problem = None;
             return;
         };
         if !self.pacer.ready(now) {
@@ -284,7 +341,7 @@ impl Core {
                 .map(drop),
         };
         self.written.record(change, result.is_ok());
-        self.write_failing = result.is_err();
+        self.write_problem = result.as_ref().err().map(Problem::of_profile);
         match result {
             Ok(()) => self.pacer.written(Instant::now()),
             Err(error) => {
@@ -306,7 +363,7 @@ impl Core {
         }
         if link_changed {
             self.pacer.reset();
-            self.write_failing = false;
+            self.write_problem = None;
         }
     }
 
@@ -333,11 +390,13 @@ async fn poll_updates(
     bot: Arc<Bot>,
     mut offset: Option<i64>,
     updates: mpsc::Sender<Batch>,
-    failing: Arc<AtomicBool>,
+    problem: Arc<Mutex<Option<Problem>>>,
+    wake: Arc<Notify>,
 ) {
     loop {
         let polled = bot.get_updates(offset, LONG_POLL).await;
-        failing.store(polled.is_err(), Ordering::Relaxed);
+        *problem.lock().unwrap_or_else(PoisonError::into_inner) =
+            polled.as_ref().err().map(Problem::of_telegram);
         match polled {
             Ok(batch) => {
                 let Some(next) = batch.last().map(|last| last.update_id + 1) else {
@@ -353,7 +412,10 @@ async fn poll_updates(
             }
             Err(error) => {
                 eprintln!("{error}");
-                tokio::time::sleep(retry_delay(UPDATES_RETRY, &error)).await;
+                tokio::select! {
+                    () = tokio::time::sleep(retry_delay(UPDATES_RETRY, &error)) => {}
+                    () = wake.notified() => {}
+                }
             }
         }
     }

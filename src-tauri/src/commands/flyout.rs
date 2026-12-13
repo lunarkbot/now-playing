@@ -18,6 +18,12 @@ pub fn set_broadcasting_paused(engine: State<'_, Engine>, paused: bool) {
     engine.set_paused(paused);
 }
 
+/// Tries again at once what failed.
+#[tauri::command]
+pub fn retry(engine: State<'_, Engine>) {
+    engine.retry();
+}
+
 /// Sizes the flyout to its page, `height` logical pixels tall. Other windows are left alone.
 ///
 /// # Errors

@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::listening::Status;
 use crate::media::{MediaSession, PlaybackStatus, current};
+use crate::problem::Problem;
 
 /// The engine as the windows show it. Sent to them as JSON, in camelCase.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -16,6 +17,8 @@ pub struct Snapshot {
     pub paused: bool,
     /// The user's own bio and emoji status are in place: none of the app's is left to undo.
     pub restored: bool,
+    /// What is wrong, while the status is an error.
+    pub problem: Option<Problem>,
     /// The track broadcast; else the one playing, or else one paused, in an allowed player.
     pub track: Option<ShownTrack>,
     /// The text in the bio, while broadcasting.
@@ -68,10 +71,16 @@ pub struct Broadcast<'a> {
 }
 
 impl Snapshot {
-    /// A snapshot with no sessions read, such as before the engine runs.
+    /// A snapshot with no sessions read, such as before the engine runs: idle, or in error
+    /// for `problem`.
     #[must_use]
-    pub fn empty(status: Status) -> Self {
-        Self::new(status, false, true, &[], None)
+    pub fn empty(problem: Option<Problem>) -> Self {
+        let status = if problem.is_some() {
+            Status::Error
+        } else {
+            Status::Idle
+        };
+        Self::new(status, false, true, problem, &[], None)
     }
 
     /// The snapshot of `sessions` in `status`. While `broadcast` is given, its session is the
@@ -81,6 +90,7 @@ impl Snapshot {
         status: Status,
         paused: bool,
         restored: bool,
+        problem: Option<Problem>,
         sessions: &[MediaSession],
         broadcast: Option<Broadcast<'_>>,
     ) -> Self {
@@ -89,6 +99,7 @@ impl Snapshot {
             status,
             paused,
             restored,
+            problem: problem.filter(|_| status == Status::Error),
             track: shown.map(|session| ShownTrack {
                 title: session.track.title.clone(),
                 artist: session.track.artist.clone(),
@@ -185,6 +196,7 @@ mod tests {
             Status::Broadcasting,
             false,
             false,
+            None,
             &sessions,
             Some(broadcast),
         );
@@ -224,6 +236,7 @@ mod tests {
             Status::Broadcasting,
             false,
             false,
+            None,
             &[paused],
             Some(broadcast),
         );
@@ -236,7 +249,7 @@ mod tests {
     #[test]
     fn without_a_broadcast_there_is_no_bio_and_the_track_is_the_current_one() {
         let sessions = [session("Spotify.exe", PlaybackStatus::Paused, "Song")];
-        let snapshot = Snapshot::new(Status::Paused, true, true, &sessions, None);
+        let snapshot = Snapshot::new(Status::Paused, true, true, None, &sessions, None);
         assert_eq!(snapshot.bio, None);
         assert_eq!(
             snapshot.track.map(|track| track.title).as_deref(),
@@ -245,15 +258,43 @@ mod tests {
     }
 
     #[test]
+    fn engine_that_cannot_start_shows_its_problem() {
+        let snapshot = Snapshot::empty(Some(Problem::Internal));
+        assert_eq!(snapshot.status, Status::Error);
+        assert_eq!(snapshot.problem, Some(Problem::Internal));
+        assert_eq!(Snapshot::empty(None).status, Status::Idle);
+    }
+
+    #[test]
+    fn problem_is_sent_only_with_an_error() {
+        let snapshot = Snapshot::new(Status::Idle, false, true, Some(Problem::Offline), &[], None);
+        assert_eq!(snapshot.problem, None);
+    }
+
+    #[test]
+    fn problem_serializes_in_camel_case() {
+        let json = serde_json::to_value(Problem::TokenRejected).ok();
+        assert_eq!(json, Some(serde_json::json!("tokenRejected")));
+    }
+
+    #[test]
     fn serializes_in_the_shape_the_windows_read() {
         let sessions = [session("Spotify.exe", PlaybackStatus::Paused, "Song")];
-        let json = serde_json::to_value(Snapshot::new(Status::Paused, true, true, &sessions, None));
+        let json = serde_json::to_value(Snapshot::new(
+            Status::Paused,
+            true,
+            true,
+            None,
+            &sessions,
+            None,
+        ));
         assert_eq!(
             json.ok(),
             Some(serde_json::json!({
                 "status": "paused",
                 "paused": true,
                 "restored": true,
+                "problem": null,
                 "track": { "title": "Song", "artist": "M83", "player": "Spotify" },
                 "bio": null,
                 "players": [{ "name": "Spotify", "state": "paused" }],
