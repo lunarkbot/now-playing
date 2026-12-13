@@ -246,6 +246,12 @@ fn owner(state: &State) -> Result<UserId, ProfileError> {
         .ok_or(ProfileError::NoOwner)
 }
 
+/// Whether the owner's Business connection lets the bot write the bio.
+#[must_use]
+pub fn can_write_bio(state: &State) -> bool {
+    writable_link(state).is_ok()
+}
+
 fn writable_link(state: &State) -> Result<&BusinessLink, ProfileError> {
     let link = state
         .business

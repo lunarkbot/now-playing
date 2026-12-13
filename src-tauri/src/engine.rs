@@ -6,10 +6,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tauri::async_runtime;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 
-use crate::listening::{Change, Listening, Pacer, Written, next_change, retry_delay};
+use crate::listening::{
+    Change, Listening, Pacer, Status, Written, next_change, retry_delay, status,
+};
 use crate::media::smtc::{MediaError, Smtc};
 use crate::media::{AllowList, now_playing};
 use crate::profile;
@@ -56,6 +58,7 @@ enum Command {
 /// A handle to the running engine.
 pub struct Engine {
     commands: mpsc::Sender<Command>,
+    status: watch::Receiver<Status>,
     stopping: AtomicBool,
     stopped: AtomicBool,
 }
@@ -65,12 +68,20 @@ impl Engine {
     #[must_use]
     pub fn start() -> Self {
         let (commands, receiver) = mpsc::channel(1);
-        async_runtime::spawn(run(receiver));
+        let (publish, status) = watch::channel(Status::Idle);
+        async_runtime::spawn(run(receiver, publish));
         Self {
             commands,
+            status,
             stopping: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
         }
+    }
+
+    /// The engine's status, as it changes. It stops changing once the engine has ended.
+    #[must_use]
+    pub fn status(&self) -> watch::Receiver<Status> {
+        self.status.clone()
     }
 
     /// Marks the engine as stopping. Returns `false` if it already was.
@@ -95,10 +106,13 @@ impl Engine {
     }
 }
 
-async fn run(mut commands: mpsc::Receiver<Command>) {
+async fn run(mut commands: mpsc::Receiver<Command>, publish: watch::Sender<Status>) {
     let mut core = match Core::open().await {
         Ok(core) => core,
         Err(error) => {
+            if !matches!(error, StartError::NoToken | StartError::NoOwner) {
+                publish.send_replace(Status::Error);
+            }
             eprintln!("Now Playing Status is idle: {error}");
             return;
         }
@@ -108,6 +122,7 @@ async fn run(mut commands: mpsc::Receiver<Command>) {
         Arc::clone(&core.bot),
         core.state.update_offset,
         updates_sender,
+        Arc::clone(&core.poll_failing),
     ));
     let mut tick = tokio::time::interval(POLL_INTERVAL);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -131,6 +146,12 @@ async fn run(mut commands: mpsc::Receiver<Command>) {
             }
             _ = tick.tick() => core.follow_playback().await,
         }
+        let next = core.status();
+        publish.send_if_modified(|current| {
+            let changed = *current != next;
+            *current = next;
+            changed
+        });
     }
 }
 
@@ -144,6 +165,10 @@ struct Core {
     listening: Listening,
     pacer: Pacer,
     written: Written,
+    /// The last profile write or restore failed.
+    write_failing: bool,
+    /// The last `getUpdates` failed; set by the poller.
+    poll_failing: Arc<AtomicBool>,
 }
 
 impl Core {
@@ -169,7 +194,17 @@ impl Core {
             listening: Listening::default(),
             pacer: Pacer::default(),
             written: Written::default(),
+            write_failing: false,
+            poll_failing: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    fn status(&self) -> Status {
+        status(
+            self.listening.track().is_some(),
+            self.write_failing || self.poll_failing.load(Ordering::Relaxed),
+            profile::can_write_bio(&self.state),
+        )
     }
 
     async fn follow_playback(&mut self) {
@@ -198,6 +233,7 @@ impl Core {
                 .map(drop),
         };
         self.written.record(change, result.is_ok());
+        self.write_failing = result.is_err();
         match result {
             Ok(()) => self.pacer.written(Instant::now()),
             Err(error) => {
@@ -241,9 +277,16 @@ impl Core {
 type Batch = (Vec<Update>, oneshot::Sender<()>);
 
 /// Long-polls the bot and hands each batch of updates to the engine, until the engine stops.
-async fn poll_updates(bot: Arc<Bot>, mut offset: Option<i64>, updates: mpsc::Sender<Batch>) {
+async fn poll_updates(
+    bot: Arc<Bot>,
+    mut offset: Option<i64>,
+    updates: mpsc::Sender<Batch>,
+    failing: Arc<AtomicBool>,
+) {
     loop {
-        match bot.get_updates(offset, LONG_POLL).await {
+        let polled = bot.get_updates(offset, LONG_POLL).await;
+        failing.store(polled.is_err(), Ordering::Relaxed);
+        match polled {
             Ok(batch) => {
                 let Some(next) = batch.last().map(|last| last.update_id + 1) else {
                     continue;

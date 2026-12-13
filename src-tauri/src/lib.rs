@@ -8,6 +8,8 @@ pub mod profile;
 pub mod state;
 pub mod telegram;
 pub mod token;
+#[cfg(windows)]
+pub mod tray;
 pub mod updates;
 
 /// Builds the Tauri application and runs its event loop until the app exits.
@@ -24,7 +26,9 @@ pub fn run() {
     #[cfg(windows)]
     let builder = builder.setup(|app| {
         use tauri::Manager as _;
-        app.manage(engine::Engine::start());
+        let engine = engine::Engine::start();
+        tray::create(app.handle(), engine.status())?;
+        app.manage(engine);
         Ok(())
     });
 

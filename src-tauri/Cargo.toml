@@ -19,7 +19,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 # native-tls is SChannel on Windows: no C toolchain for a crypto provider, OS certificate store.
 # system-proxy: users who reach Telegram through the Windows proxy settings.
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "system-proxy"] }
@@ -32,6 +32,10 @@ tauri-plugin-single-instance = "2"
 tokio = { version = "1", features = ["macros", "sync", "time"] }
 
 [target.'cfg(windows)'.dependencies]
+# Reads the tray icon frames; already built for Tauri's own icons.
+ico = "0.6"
+# Reads the taskbar theme; already in the tree through reqwest.
+windows-registry = "0.6"
 keyring-core = "1"
 windows-native-keyring-store = "1"
 # The same version Tauri builds, so the crate compiles once.

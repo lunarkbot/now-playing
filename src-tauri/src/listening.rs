@@ -21,6 +21,30 @@ pub const RETRY_DELAY: Duration = Duration::from_secs(30);
 /// The longest wait a rate limit may impose: `retry_after` comes from the network.
 pub const MAX_RETRY_DELAY: Duration = Duration::from_secs(60 * 60);
 
+/// What the app is doing, as the tray shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// A session is on and its track goes into the bio.
+    Broadcasting,
+    /// Nothing plays, or the app is not set up yet.
+    Idle,
+    /// The bot cannot be reached or may not write the bio.
+    Error,
+}
+
+/// The status, from whether a session is on, whether the last call to Telegram failed and
+/// whether the Business connection lets the bot write the bio.
+#[must_use]
+pub fn status(in_session: bool, failing: bool, can_write_bio: bool) -> Status {
+    if failing || !can_write_bio {
+        Status::Error
+    } else if in_session {
+        Status::Broadcasting
+    } else {
+        Status::Idle
+    }
+}
+
 /// The current listening session: from play in an allowed player until playback has
 /// stopped for [`END_GRACE`].
 #[derive(Debug, Default)]
@@ -166,6 +190,20 @@ mod tests {
 
     fn rate_limited(seconds: u64) -> ProfileError {
         ProfileError::Telegram(rate_limit(seconds))
+    }
+
+    #[test]
+    fn status_follows_the_session() {
+        assert_eq!(status(true, false, true), Status::Broadcasting);
+        assert_eq!(status(false, false, true), Status::Idle);
+    }
+
+    #[test]
+    fn failure_or_a_lost_bio_right_is_an_error_even_between_sessions() {
+        assert_eq!(status(true, true, true), Status::Error);
+        assert_eq!(status(false, true, true), Status::Error);
+        assert_eq!(status(true, false, false), Status::Error);
+        assert_eq!(status(false, false, false), Status::Error);
     }
 
     #[test]
