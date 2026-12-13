@@ -5,6 +5,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::telegram::{EmojiStatus, User, UserId};
@@ -109,10 +110,10 @@ pub enum StateError {
         /// The cause.
         source: io::Error,
     },
-    /// The file does not hold a valid state.
-    #[error("{} is not a valid state file: {source}", path.display())]
+    /// The file does not hold what it should.
+    #[error("{} does not hold valid data: {source}", path.display())]
     Parse {
-        /// The state file.
+        /// The file.
         path: PathBuf,
         /// The cause.
         source: serde_json::Error,
@@ -145,10 +146,7 @@ impl StateFile {
     ///
     /// [`StateError::NoAppData`] if `%APPDATA%` is not set.
     pub fn in_app_data() -> Result<Self, StateError> {
-        let app_data = std::env::var_os("APPDATA").ok_or(StateError::NoAppData)?;
-        Ok(Self::new(
-            PathBuf::from(app_data).join(APP_DIR).join(FILE_NAME),
-        ))
+        Ok(Self::new(app_data_dir()?.join(FILE_NAME)))
     }
 
     /// Where the file is.
@@ -163,22 +161,9 @@ impl StateFile {
     ///
     /// [`StateError::Read`] or [`StateError::Parse`] if the file exists and cannot be read.
     pub fn load(&self) -> Result<State, StateError> {
-        let text = match fs::read(&self.path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(State::default()),
-            Err(source) => {
-                return Err(StateError::Read {
-                    path: self.path.clone(),
-                    source,
-                });
-            }
-        };
         // A file that does not parse is an error, never an empty state: starting over
         // would drop the user's own bio that the file holds.
-        serde_json::from_slice(&text).map_err(|source| StateError::Parse {
-            path: self.path.clone(),
-            source,
-        })
+        Ok(load_json(&self.path)?.unwrap_or_default())
     }
 
     /// Writes the state, creating the folder if needed.
@@ -187,23 +172,66 @@ impl StateFile {
     ///
     /// [`StateError::Write`] if the folder or the file cannot be written.
     pub fn save(&self, state: &State) -> Result<(), StateError> {
-        let write_error = |source| StateError::Write {
-            path: self.path.clone(),
-            source,
-        };
-        let text = serde_json::to_vec_pretty(state).map_err(|e| write_error(e.into()))?;
-        if let Some(dir) = self.path.parent() {
-            fs::create_dir_all(dir).map_err(write_error)?;
-        }
-        // Written aside, flushed to disk, then renamed over the old file: a crash or power
-        // loss must not leave a torn or empty file where the user's own bio was.
-        let staged = self.path.with_extension("tmp");
-        let mut file = fs::File::create(&staged).map_err(write_error)?;
-        file.write_all(&text).map_err(write_error)?;
-        file.sync_all().map_err(write_error)?;
-        drop(file);
-        fs::rename(&staged, &self.path).map_err(write_error)
+        save_json(&self.path, state)
     }
+}
+
+/// The app's folder under `%APPDATA%`.
+///
+/// # Errors
+///
+/// [`StateError::NoAppData`] if `%APPDATA%` is not set.
+pub fn app_data_dir() -> Result<PathBuf, StateError> {
+    let app_data = std::env::var_os("APPDATA").ok_or(StateError::NoAppData)?;
+    Ok(PathBuf::from(app_data).join(APP_DIR))
+}
+
+/// Reads the JSON file at `path`; `None` if it does not exist yet.
+///
+/// # Errors
+///
+/// [`StateError::Read`] or [`StateError::Parse`] if the file exists and cannot be read.
+pub fn load_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, StateError> {
+    let text = match fs::read(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(StateError::Read {
+                path: path.to_owned(),
+                source,
+            });
+        }
+    };
+    serde_json::from_slice(&text)
+        .map(Some)
+        .map_err(|source| StateError::Parse {
+            path: path.to_owned(),
+            source,
+        })
+}
+
+/// Writes `value` as JSON to `path`, creating the folder if needed.
+///
+/// # Errors
+///
+/// [`StateError::Write`] if the folder or the file cannot be written.
+pub fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<(), StateError> {
+    let write_error = |source| StateError::Write {
+        path: path.to_owned(),
+        source,
+    };
+    let text = serde_json::to_vec_pretty(value).map_err(|e| write_error(e.into()))?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(write_error)?;
+    }
+    // Written aside, flushed to disk, then renamed over the old file: a crash or power
+    // loss must not leave a torn or empty file where the user's own bio was.
+    let staged = path.with_extension("tmp");
+    let mut file = fs::File::create(&staged).map_err(write_error)?;
+    file.write_all(&text).map_err(write_error)?;
+    file.sync_all().map_err(write_error)?;
+    drop(file);
+    fs::rename(&staged, path).map_err(write_error)
 }
 
 //region Unit Tests

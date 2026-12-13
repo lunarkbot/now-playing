@@ -4,8 +4,9 @@ import { useEffect } from 'react';
 import type { ColorScheme } from './useColorScheme.ts';
 
 /**
- * Puts Mica behind the window, tinted for `scheme`. Where Mica is unavailable, marks
- * `<html>` with `no-native-backdrop` and `index.css` paints a solid background.
+ * Puts the window's backdrop behind it, tinted for `scheme`, then shows the window if Rust
+ * kept it hidden for this. Where the backdrop is unavailable, marks `<html>` with
+ * `no-native-backdrop` and `index.css` paints a solid background.
  */
 export function useWindowBackdrop(scheme: ColorScheme): void {
     useEffect(() => {
@@ -25,6 +26,10 @@ export function useWindowBackdrop(scheme: ColorScheme): void {
             })
             .catch(() => {
                 markFallback(true);
+            })
+            .then(() => invoke('reveal_window'))
+            .catch((error: unknown) => {
+                console.error('Could not show the window:', error);
             });
         return () => {
             stale = true;

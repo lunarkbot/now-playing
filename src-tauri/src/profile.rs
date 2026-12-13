@@ -51,15 +51,22 @@ pub struct Restored {
     pub emoji_status: bool,
 }
 
-/// The bio for a track: `🎧 Artist — Title`, shortened to fit.
+/// The bio for a track: `prefix Artist — Title`, or the title alone without an artist,
+/// shortened to fit. An empty prefix leaves the track alone.
 #[must_use]
-pub fn bio_for_track(track: &Track) -> String {
+pub fn bio_for_track(track: &Track, prefix: &str) -> String {
     let title = track.title.trim();
     let artist = track.artist.trim();
-    if artist.is_empty() {
-        fit_bio(&format!("🎧 {title}"))
+    let line = if artist.is_empty() {
+        title.to_owned()
     } else {
-        fit_bio(&format!("🎧 {artist} — {title}"))
+        format!("{artist} — {title}")
+    };
+    let prefix = prefix.trim();
+    if prefix.is_empty() {
+        fit_bio(&line)
+    } else {
+        fit_bio(&format!("{prefix} {line}"))
     }
 }
 
@@ -469,7 +476,7 @@ mod tests {
     #[test]
     fn bio_names_artist_and_title() {
         assert_eq!(
-            bio_for_track(&track(" Daft Punk ", "One More Time ")),
+            bio_for_track(&track(" Daft Punk ", "One More Time "), "🎧"),
             "🎧 Daft Punk — One More Time"
         );
     }
@@ -477,8 +484,24 @@ mod tests {
     #[test]
     fn bio_without_artist_is_the_title_alone() {
         assert_eq!(
-            bio_for_track(&track("", "Podcast episode")),
+            bio_for_track(&track("", "Podcast episode"), "🎧"),
             "🎧 Podcast episode"
+        );
+    }
+
+    #[test]
+    fn bio_takes_the_users_prefix() {
+        assert_eq!(
+            bio_for_track(&track("M83", "Midnight City"), " ♪ "),
+            "♪ M83 — Midnight City"
+        );
+    }
+
+    #[test]
+    fn empty_prefix_leaves_the_track_alone() {
+        assert_eq!(
+            bio_for_track(&track("M83", "Midnight City"), "  "),
+            "M83 — Midnight City"
         );
     }
 

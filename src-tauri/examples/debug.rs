@@ -8,6 +8,7 @@ use std::time::Duration;
 use now_playing_lib::media::smtc::{MediaError, Smtc};
 use now_playing_lib::media::{AllowList, now_playing};
 use now_playing_lib::profile::{self, ProfileError};
+use now_playing_lib::settings::DEFAULT_BIO_PREFIX;
 use now_playing_lib::state::{State, StateError, StateFile};
 use now_playing_lib::telegram::{Bot, CustomEmojiId, EmojiStatus, TelegramError};
 use now_playing_lib::token::{BotToken, TokenError};
@@ -122,7 +123,10 @@ async fn watch() -> Result<(), CliError> {
                 let current = now_playing(&sessions).map(|session| session.track.clone());
                 if current != last {
                     match &current {
-                        Some(track) => println!("playing: {}", profile::bio_for_track(track)),
+                        Some(track) => println!(
+                            "playing: {}",
+                            profile::bio_for_track(track, DEFAULT_BIO_PREFIX)
+                        ),
                         None => println!("nothing playing"),
                     }
                     last = current;

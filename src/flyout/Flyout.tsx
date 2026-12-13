@@ -8,6 +8,7 @@ import {
     Play,
     Power,
     RotateCw,
+    SlidersHorizontal,
 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 
@@ -115,7 +116,18 @@ export function Flyout() {
                 )}
             </header>
             {snapshot !== undefined && <Body snapshot={snapshot} />}
-            <footer className="-mx-1 flex justify-end border-t border-border pt-2">
+            <footer className="-mx-1 flex justify-between border-t border-border pt-2">
+                <Button
+                    variant="ghost"
+                    onClick={() => {
+                        invoke('open_settings').catch(
+                            reportFailure('open_settings'),
+                        );
+                    }}
+                >
+                    <SlidersHorizontal />
+                    Settings
+                </Button>
                 <Button
                     variant="ghost"
                     onClick={() => {

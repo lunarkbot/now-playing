@@ -16,6 +16,7 @@ use crate::media::smtc::{MediaError, Smtc};
 use crate::media::{AllowList, MediaSession, now_playing};
 use crate::problem::Problem;
 use crate::profile;
+use crate::settings::Settings;
 use crate::snapshot::{Broadcast, Snapshot};
 use crate::state::{State, StateError, StateFile};
 use crate::telegram::{Bot, TelegramError, Update};
@@ -78,14 +79,20 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Starts the engine on Tauri's async runtime.
+    /// Starts the engine on Tauri's async runtime, following the user's `settings`.
     #[must_use]
-    pub fn start() -> Self {
+    pub fn start(settings: watch::Receiver<Settings>) -> Self {
         let (stops, stop_requests) = mpsc::channel(1);
         let (publish, snapshot) = watch::channel(Snapshot::empty(None));
         let (paused, pause_requests) = watch::channel(false);
         let (retries, retry_requests) = watch::channel(0);
-        async_runtime::spawn(run(stop_requests, pause_requests, retry_requests, publish));
+        async_runtime::spawn(run(
+            stop_requests,
+            pause_requests,
+            retry_requests,
+            settings,
+            publish,
+        ));
         Self {
             stops,
             snapshot,
@@ -147,6 +154,7 @@ async fn run(
     mut stop_requests: mpsc::Receiver<StopRequest>,
     mut pause_requests: watch::Receiver<bool>,
     mut retry_requests: watch::Receiver<u64>,
+    mut settings: watch::Receiver<Settings>,
     publish: watch::Sender<Snapshot>,
 ) {
     let mut core = loop {
@@ -169,6 +177,7 @@ async fn run(
         }
     };
     core.paused = *pause_requests.borrow_and_update();
+    core.settings = settings.borrow_and_update().clone();
     let (updates_sender, mut updates) = mpsc::channel(1);
     let poller = async_runtime::spawn(poll_updates(
         Arc::clone(&core.bot),
@@ -187,7 +196,9 @@ async fn run(
             biased;
             stop = stop_requests.recv() => {
                 poller.abort();
-                core.restore().await;
+                if core.settings.restore_on_quit_or_sleep {
+                    core.restore().await;
+                }
                 if let Some(reply) = stop {
                     let _ = reply.send(());
                 }
@@ -200,6 +211,10 @@ async fn run(
             Ok(()) = pause_requests.changed() => {
                 core.paused = *pause_requests.borrow_and_update();
                 core.pacer.skip_gap();
+                core.follow_playback().await;
+            }
+            Ok(()) = settings.changed() => {
+                core.settings = settings.borrow_and_update().clone();
                 core.follow_playback().await;
             }
             Some((batch, applied)) = updates.recv() => {
@@ -229,6 +244,7 @@ struct Core {
     listening: Listening,
     /// The user paused broadcasting.
     paused: bool,
+    settings: Settings,
     pacer: Pacer,
     written: Written,
     /// Why the last profile write or restore failed.
@@ -260,6 +276,7 @@ impl Core {
             sessions: Vec::new(),
             listening: Listening::default(),
             paused: false,
+            settings: Settings::default(),
             pacer: Pacer::default(),
             written: Written::default(),
             write_problem: None,
@@ -309,7 +326,9 @@ impl Core {
         if self.paused {
             return None;
         }
-        self.listening.track().map(profile::bio_for_track)
+        self.listening
+            .track()
+            .map(|track| profile::bio_for_track(track, &self.settings.bio_prefix))
     }
 
     async fn follow_playback(&mut self) {

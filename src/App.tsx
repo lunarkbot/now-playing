@@ -1,25 +1,26 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
 
 import { Flyout } from './flyout/Flyout.tsx';
+import type { Settings } from './settings/settings.ts';
+import { SettingsWindow } from './settings/SettingsWindow.tsx';
+import { useSettings } from './settings/useSettings.ts';
 import { useColorScheme } from './theme/useColorScheme.ts';
 import { useWindowBackdrop } from './theme/useWindowBackdrop.ts';
 
-/** The label of the window this page runs in: `src-tauri/src/flyout.rs` names the flyout. */
+/** The label of the window this page runs in, as `flyout.rs` and `settings_window.rs` name them. */
 const WINDOW = getCurrentWindow().label;
 
-/** The root view: the flyout in its window, the placeholder main window elsewhere. */
+/** The root view: waits for the settings, which hold the theme, before drawing anything. */
 export function App() {
-    useWindowBackdrop(useColorScheme());
+    const settings = useSettings();
+    return settings === undefined ? null : <Window settings={settings} />;
+}
 
-    if (WINDOW === 'flyout') {
-        return <Flyout />;
-    }
-    return (
-        <main className="p-6">
-            <h1 className="text-lg font-semibold">Now Playing Status</h1>
-            <p className="text-muted-foreground">
-                Shows the music playing on this PC in your Telegram status.
-            </p>
-        </main>
+function Window({ settings }: { settings: Settings }) {
+    useWindowBackdrop(useColorScheme(settings.theme));
+    return WINDOW === 'flyout' ? (
+        <Flyout />
+    ) : (
+        <SettingsWindow settings={settings} />
     );
 }

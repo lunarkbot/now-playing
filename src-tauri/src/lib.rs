@@ -10,6 +10,9 @@ pub mod listening;
 pub mod media;
 pub mod problem;
 pub mod profile;
+pub mod settings;
+#[cfg(windows)]
+pub mod settings_window;
 pub mod snapshot;
 pub mod state;
 pub mod telegram;
@@ -37,18 +40,19 @@ pub fn run() {
             commands::flyout::quit,
             commands::flyout::retry,
             commands::flyout::set_broadcasting_paused,
+            commands::settings::get_settings,
+            commands::settings::open_settings,
+            commands::settings::set_settings,
             commands::window::apply_window_backdrop,
+            commands::window::reveal_window,
         ])
         .setup(|app| {
             use tauri::Manager as _;
-            // The window is transparent: Mica in the system theme keeps it from showing through
-            // until the page tints it.
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window_vibrancy::apply_mica(&window, None);
-            }
-            let engine = engine::Engine::start();
+            let settings = settings::SettingsStore::open()?;
+            let engine = engine::Engine::start(settings.subscribe());
             let snapshot = engine.snapshot();
-            // Before the windows: a page's first command may need it.
+            // Before the windows: a page's first command may need them.
+            app.manage(settings);
             app.manage(engine);
             flyout::create(app.handle(), snapshot.clone())?;
             tray::create(app.handle(), snapshot)?;

@@ -1,3 +1,5 @@
+import { isRecord } from '@/lib/parse.ts';
+
 /** What the app is doing. */
 export type Status = 'broadcasting' | 'idle' | 'paused' | 'error';
 
@@ -53,10 +55,6 @@ const PROBLEMS: readonly Problem[] = [
     'offline',
     'refused',
 ];
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function parseTrack(value: unknown): ShownTrack | null | Error {
     if (value === null) {

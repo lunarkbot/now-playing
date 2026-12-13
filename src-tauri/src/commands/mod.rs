@@ -1,4 +1,5 @@
 //! The commands the windows invoke.
 
 pub mod flyout;
+pub mod settings;
 pub mod window;
