@@ -64,7 +64,10 @@ impl StartError {
     /// What the windows show while the engine cannot start: a setup not done yet is no error.
     fn snapshot(&self) -> Snapshot {
         match self {
-            Self::NoToken | Self::NoOwner => Snapshot::needing_setup(),
+            // A stored text that is no token is entered again in the wizard, as a missing one.
+            Self::NoToken | Self::NoOwner | Self::Token(TokenError::StoredMalformed) => {
+                Snapshot::needing_setup()
+            }
             Self::Telegram(error) => Snapshot::empty(Some(Problem::of_telegram(error))),
             Self::Token(_) | Self::State(_) | Self::Media(_) => {
                 Snapshot::empty(Some(Problem::Internal))
@@ -201,6 +204,8 @@ async fn run(
     };
     core.paused = *pause_requests.borrow_and_update();
     core.settings = settings.borrow_and_update().clone();
+    // The snapshot from before the start would stand through the first loop's network calls.
+    publish.send_replace(core.snapshot());
     let (updates_sender, mut updates) = mpsc::channel(1);
     let poller = async_runtime::spawn(poll_updates(
         Arc::clone(&core.bot),
@@ -724,3 +729,30 @@ async fn poll_updates(
         }
     }
 }
+
+//region Unit Tests
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_not_done_asks_for_the_wizard() {
+        for error in [
+            StartError::NoToken,
+            StartError::NoOwner,
+            StartError::Token(TokenError::StoredMalformed),
+        ] {
+            let snapshot = error.snapshot();
+            assert!(snapshot.needs_setup, "{error}");
+            assert_eq!(snapshot.problem, None, "{error}");
+        }
+    }
+
+    #[test]
+    fn other_failures_to_start_are_problems_not_setup() {
+        let snapshot = StartError::Token(TokenError::Malformed).snapshot();
+        assert!(!snapshot.needs_setup);
+        assert_eq!(snapshot.problem, Some(Problem::Internal));
+    }
+}
+//endregion

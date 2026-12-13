@@ -35,8 +35,8 @@ pub async fn stored_bot() -> Result<Option<BotProfile>, TokenCheckError> {
     setup::profile(&Bot::new(&token)?).await.map(Some)
 }
 
-/// Checks `token` with Telegram, stores it in the Credential Manager and has the engine
-/// start over with it; returns its bot.
+/// Checks `token` with Telegram, stores it in the Credential Manager and has an engine waiting
+/// for setup try to start with it; returns its bot. A running engine keeps its token.
 ///
 /// # Errors
 ///

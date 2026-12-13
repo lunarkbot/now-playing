@@ -69,7 +69,7 @@ export function checkToken(token: string): Promise<TokenCheck> {
     return settle(invoke('check_token', { token }));
 }
 
-/** Checks `token` once more, stores it and has the engine start over with it. */
+/** Checks `token` once more, stores it and has an engine waiting for setup try to start. */
 export function saveToken(token: string): Promise<TokenCheck> {
     return settle(invoke('save_token', { token }));
 }
