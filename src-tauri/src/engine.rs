@@ -61,12 +61,14 @@ enum StartError {
 }
 
 impl StartError {
-    /// What the flyout shows for it; `None` for a setup not done yet, which is no error.
-    fn problem(&self) -> Option<Problem> {
+    /// What the windows show while the engine cannot start: a setup not done yet is no error.
+    fn snapshot(&self) -> Snapshot {
         match self {
-            Self::NoToken | Self::NoOwner => None,
-            Self::Telegram(error) => Some(Problem::of_telegram(error)),
-            Self::Token(_) | Self::State(_) | Self::Media(_) => Some(Problem::Internal),
+            Self::NoToken | Self::NoOwner => Snapshot::needing_setup(),
+            Self::Telegram(error) => Snapshot::empty(Some(Problem::of_telegram(error))),
+            Self::Token(_) | Self::State(_) | Self::Media(_) => {
+                Snapshot::empty(Some(Problem::Internal))
+            }
         }
     }
 }
@@ -175,7 +177,7 @@ async fn run(
             Ok(core) => break core,
             Err(error) => {
                 eprintln!("Now Playing Status is idle: {error}");
-                publish.send_replace(Snapshot::empty(error.problem()));
+                publish.send_replace(error.snapshot());
                 loop {
                     tokio::select! {
                         biased;

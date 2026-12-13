@@ -2,8 +2,8 @@
 
 use tauri::{AppHandle, Emitter, Manager, State, async_runtime};
 
+use crate::app_windows;
 use crate::settings::{Settings, SettingsError, SettingsPatch, SettingsStore};
-use crate::settings_window;
 
 /// The event that carries the settings to every window once they change.
 const SETTINGS_EVENT: &str = "settings";
@@ -126,5 +126,5 @@ pub fn announce_changes(app: &AppHandle, store: &SettingsStore) {
 // deadlocks on Windows and freezes every later command.
 #[tauri::command]
 pub async fn open_settings(app: AppHandle) -> tauri::Result<()> {
-    settings_window::open(&app)
+    app_windows::open(&app, &app_windows::SETTINGS)
 }

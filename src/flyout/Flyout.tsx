@@ -10,6 +10,7 @@ import {
     RotateCw,
     SlidersHorizontal,
     Smile,
+    Wand,
 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 
@@ -168,7 +169,19 @@ function Body({ snapshot }: { snapshot: Snapshot }) {
                     }
                 />
             )}
-            {failing ? (
+            {snapshot.needsSetup ? (
+                <Button
+                    variant="primary"
+                    size="lg"
+                    className="w-full"
+                    onClick={() => {
+                        invoke('open_setup').catch(reportFailure('open_setup'));
+                    }}
+                >
+                    <Wand />
+                    Set up
+                </Button>
+            ) : failing ? (
                 <Button
                     size="lg"
                     className="w-full"

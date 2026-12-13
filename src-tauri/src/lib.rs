@@ -1,6 +1,8 @@
 //! Now Playing Status: shows the music playing on this PC in the user's Telegram status.
 
 #[cfg(windows)]
+pub mod app_windows;
+#[cfg(windows)]
 pub mod apps;
 #[cfg(windows)]
 pub mod commands;
@@ -18,8 +20,7 @@ pub mod power;
 pub mod problem;
 pub mod profile;
 pub mod settings;
-#[cfg(windows)]
-pub mod settings_window;
+pub mod setup;
 pub mod snapshot;
 pub mod state;
 pub mod telegram;
@@ -56,7 +57,12 @@ pub fn run() {
             commands::settings::set_fixed_emoji,
             commands::settings::set_player_allowed,
             commands::settings::set_settings,
+            commands::setup::check_token,
+            commands::setup::open_setup,
+            commands::setup::save_token,
+            commands::setup::stored_bot,
             commands::window::apply_window_backdrop,
+            commands::window::close_window,
             commands::window::reveal_window,
         ])
         .setup(|app| {
@@ -74,7 +80,8 @@ pub fn run() {
             app.manage(settings);
             app.manage(engine);
             flyout::create(app.handle(), snapshot.clone())?;
-            tray::create(app.handle(), snapshot)?;
+            tray::create(app.handle(), snapshot.clone())?;
+            open_wizard_if_needed(app.handle(), snapshot);
             Ok(())
         });
 
@@ -85,6 +92,23 @@ pub fn run() {
             std::process::exit(1);
         }
     }
+}
+
+/// Opens the setup wizard once the engine's first try to start shows setup is not done.
+#[cfg(windows)]
+fn open_wizard_if_needed(
+    app: &tauri::AppHandle,
+    mut snapshot: tokio::sync::watch::Receiver<snapshot::Snapshot>,
+) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if snapshot.changed().await.is_err() || !snapshot.borrow().needs_setup {
+            return;
+        }
+        if let Err(error) = app_windows::open(&app, &app_windows::WIZARD) {
+            eprintln!("could not open the setup wizard: {error}");
+        }
+    });
 }
 
 #[cfg(windows)]

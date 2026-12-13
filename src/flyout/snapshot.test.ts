@@ -18,6 +18,7 @@ const SENT = {
         { name: 'Spotify', state: 'playing' },
         { name: 'vlc', state: 'idle' },
     ],
+    needsSetup: false,
 };
 
 describe('parseSnapshot', () => {
@@ -46,6 +47,7 @@ describe('parseSnapshot', () => {
             bio: null,
             emojiStatus: null,
             players: [],
+            needsSetup: true,
         };
         expect(parseSnapshot(idle)).toEqual(idle);
     });
@@ -54,6 +56,7 @@ describe('parseSnapshot', () => {
         ['a non-object', 'broadcasting'],
         ['null', null],
         ['an unknown status', { ...SENT, status: 'live' }],
+        ['needsSetup missing', { ...SENT, needsSetup: undefined }],
         [
             'a track missing its player',
             { ...SENT, track: { title: 'A', artist: 'B' } },

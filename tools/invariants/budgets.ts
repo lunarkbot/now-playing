@@ -12,8 +12,8 @@ export const ALLOWED_HOSTS: ReadonlyMap<string, AllowedHost> = new Map([
     [
         'api.telegram.org',
         {
-            reason: "The Telegram Bot API, called with the user's own bot token: the one host the app sends data to",
-            files: ['src-tauri/src/'],
+            reason: "The Telegram Bot API, called with the user's own bot token: the one host the app sends data to. The wizard names it in its copy",
+            files: ['src-tauri/src/', 'src/wizard/BotStep.tsx'],
         },
     ],
     [
