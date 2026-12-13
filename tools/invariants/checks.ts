@@ -12,8 +12,15 @@ export interface Failure {
 
 const TEST_FILE = /\.test\.tsx?$/;
 
+/** Shipped TypeScript: the app's frontend and the Mini App's page. */
 const isFrontendSource = (path: string) =>
-    /^src\/.*\.tsx?$/.test(path) && !TEST_FILE.test(path);
+    /^(?:mini-app\/)?src\/.*\.tsx?$/.test(path) && !TEST_FILE.test(path);
+
+/** Shipped HTML: the app's window and the Mini App's page. */
+const isHtmlPage = (path: string) => /^(?:mini-app\/)?index\.html$/.test(path);
+
+/** The value of every quoted attribute: where a page names a script, a link or a CSP. */
+const HTML_ATTRIBUTE = /\s[\w:-]+\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 
 const isRustSource = (path: string) => /^src-tauri\/src\/.*\.rs$/.test(path);
 
@@ -188,8 +195,8 @@ export function checkCommandRegistration(
 
 // --- host-budget -----------------------------------------------------------
 
-/** The authority of a URL: what lies between `scheme://` and the path, query or fragment. */
-const URL_AUTHORITY = /\b[a-z][a-z0-9+.-]*:\/\/([^/\s?#'"`{}\\]+)/gi;
+/** The authority of a URL: what lies between `scheme://` and the path, query or fragment; a CSP ends a source with `;`. */
+const URL_AUTHORITY = /\b[a-z][a-z0-9+.-]*:\/\/([^/\s?#;'"`{}\\]+)/gi;
 /** A host written without a scheme, as CSP sources and socket addresses do: `//h`, `*.h`, `h:443`, `h/path`. */
 const HOST_TOKEN =
     /^(?:\/\/)?(?:\*\.)?([a-z0-9.-]+)(?::(?:\d+|\*))?(?:\/\S*)?$/i;
@@ -258,6 +265,11 @@ function stringsOf(file: SourceFile): string[] {
         };
         visit(parseTypeScript(file));
         return found;
+    }
+    if (isHtmlPage(file.path)) {
+        return [...file.text.matchAll(HTML_ATTRIBUTE)].map(
+            (match) => match[1] ?? match[2] ?? '',
+        );
     }
     if (
         TAURI_CONFIG.test(file.path) ||

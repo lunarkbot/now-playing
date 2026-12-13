@@ -257,7 +257,7 @@ describe('host-budget', () => {
             text: JSON.stringify({
                 app: {
                     security: {
-                        csp: "default-src 'self'; connect-src ipc: http://ipc.localhost cdn.example.com *.tracker.io",
+                        csp: "default-src 'self'; connect-src ipc: http://ipc.localhost cdn.example.com *.tracker.io https://img.example.com; img-src 'self'",
                     },
                 },
             }),
@@ -271,6 +271,7 @@ describe('host-budget', () => {
                 .map(({ host }) => host)
                 .filter((host) => host !== 'ipc.localhost'),
         ).toEqual([
+            'img.example.com',
             'cdn.example.com',
             'tracker.io',
             'socket.example.com',
@@ -292,6 +293,27 @@ describe('host-budget', () => {
         expect(namedHosts(files).map(({ host }) => host)).toEqual([
             'a.example.com',
             'b.example.com',
+        ]);
+    });
+
+    it('reads the attributes of the shipped pages, not their text', () => {
+        const page: SourceFile = {
+            path: 'mini-app/index.html',
+            text: `<meta content="script-src 'self' https://telegram.org" />\n<script src='https://cdn.example.com/sdk.js'></script>\n<p>Telegram.WebApp sets it.</p>\n<script type="module" src="./src/main.ts"></script>`,
+        };
+        expect(namedHosts([page]).map(({ host }) => host)).toEqual([
+            'telegram.org',
+            'cdn.example.com',
+        ]);
+    });
+
+    it("reads the Mini App's code like the app's", () => {
+        const view: SourceFile = {
+            path: 'mini-app/src/main.ts',
+            text: "fetch('https://analytics.example.com/e');",
+        };
+        expect(checks(checkHostBudget([view], allowed))).toEqual([
+            'host-budget',
         ]);
     });
 });

@@ -14,6 +14,7 @@ const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set([
     '.vscode',
     'coverage',
     'dist',
+    'mini-app/dist',
     'node_modules',
     'src-tauri/gen',
     'src-tauri/icons',
@@ -28,6 +29,7 @@ const SOURCE_EXTENSIONS: ReadonlySet<string> = new Set([
     '.json',
     '.json5',
     '.toml',
+    '.html',
 ]);
 
 /**
