@@ -5,8 +5,9 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager as SessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as RawStatus,
 };
+use windows::Media::MediaPlaybackType;
 
-use super::{AllowList, MediaSession, PlaybackStatus, Track};
+use super::{AllowList, MediaKind, MediaSession, PlaybackStatus, Track};
 
 /// Windows refused to list or read the media sessions.
 #[derive(Debug, thiserror::Error)]
@@ -79,14 +80,29 @@ async fn read(app_id: String, session: &Session) -> windows::core::Result<Option
         return Ok(None);
     };
     let properties = session.TryGetMediaPropertiesAsync()?.await?;
+    // An unreported kind is a null reference, which reads as an error.
+    let kind = properties
+        .PlaybackType()
+        .and_then(|kind| kind.Value())
+        .map_or(MediaKind::Unknown, media_kind);
     Ok(Some(MediaSession {
         app_id,
         status,
+        kind,
         track: Track {
             title: properties.Title()?.to_string_lossy(),
             artist: properties.Artist()?.to_string_lossy(),
         },
     }))
+}
+
+fn media_kind(raw: MediaPlaybackType) -> MediaKind {
+    match raw {
+        MediaPlaybackType::Music => MediaKind::Music,
+        MediaPlaybackType::Video => MediaKind::Video,
+        MediaPlaybackType::Image => MediaKind::Image,
+        _ => MediaKind::Unknown,
+    }
 }
 
 /// `None` for a status newer than this build: the session is skipped, not guessed at.

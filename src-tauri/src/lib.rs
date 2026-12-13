@@ -1,5 +1,6 @@
 //! Now Playing Status: shows the music playing on this PC in the user's Telegram status.
 
+pub mod listening;
 pub mod media;
 pub mod profile;
 pub mod state;

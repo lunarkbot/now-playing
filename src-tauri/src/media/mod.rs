@@ -20,6 +20,19 @@ pub enum PlaybackStatus {
     Paused,
 }
 
+/// What a session plays, as the player reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    /// Music.
+    Music,
+    /// Video.
+    Video,
+    /// Images, such as a slideshow.
+    Image,
+    /// The player reports no kind, or one this build does not know.
+    Unknown,
+}
+
 /// A track as the player reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Track {
@@ -36,6 +49,8 @@ pub struct MediaSession {
     pub app_id: String,
     /// Whether it is playing.
     pub status: PlaybackStatus,
+    /// What it plays.
+    pub kind: MediaKind,
     /// What it has loaded.
     pub track: Track,
 }
@@ -87,13 +102,23 @@ impl AllowList {
     }
 }
 
-/// The track to show: the first playing session's, if it has a title.
+/// The track to show: the first playing session's, if it has a title and is not a video or
+/// images.
 #[must_use]
 pub fn now_playing(sessions: &[MediaSession]) -> Option<&Track> {
     sessions
         .iter()
-        .find(|s| s.status == PlaybackStatus::Playing && !s.track.title.trim().is_empty())
+        .find(|s| {
+            s.status == PlaybackStatus::Playing
+                && is_listenable(s.kind)
+                && !s.track.title.trim().is_empty()
+        })
         .map(|s| &s.track)
+}
+
+/// Only a kind the player states rules a session out: many players report none.
+fn is_listenable(kind: MediaKind) -> bool {
+    !matches!(kind, MediaKind::Video | MediaKind::Image)
 }
 
 //region Unit Tests
@@ -105,6 +130,7 @@ mod tests {
         MediaSession {
             app_id: app_id.to_owned(),
             status,
+            kind: MediaKind::Music,
             track: Track {
                 title: title.to_owned(),
                 artist: "Artist".to_owned(),
@@ -180,6 +206,29 @@ mod tests {
             session("c", PlaybackStatus::Changing, "Song"),
         ];
         assert_eq!(now_playing(&sessions), None);
+    }
+
+    #[test]
+    fn video_and_images_are_skipped() {
+        let mut video = session("a", PlaybackStatus::Playing, "Film");
+        video.kind = MediaKind::Video;
+        let mut images = session("b", PlaybackStatus::Playing, "Slideshow");
+        images.kind = MediaKind::Image;
+        let song = session("c", PlaybackStatus::Playing, "Song");
+        assert_eq!(
+            now_playing(&[video, images, song]).map(|t| t.title.as_str()),
+            Some("Song")
+        );
+    }
+
+    #[test]
+    fn session_of_unknown_kind_plays() {
+        let mut unknown = session("a", PlaybackStatus::Playing, "Song");
+        unknown.kind = MediaKind::Unknown;
+        assert_eq!(
+            now_playing(&[unknown]).map(|t| t.title.as_str()),
+            Some("Song")
+        );
     }
 }
 //endregion
