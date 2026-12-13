@@ -42,7 +42,14 @@ window-vibrancy = "0.8"
 keyring-core = "1"
 windows-native-keyring-store = "1"
 # The same version Tauri builds, so the crate compiles once.
-windows = { version = "0.62", features = ["Foundation", "Foundation_Collections", "Media_Control"] }
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media_Control",
+    # The sleep notification, in power.rs.
+    "Win32_System_Power",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 # The debug CLI's runtime and the async tests.

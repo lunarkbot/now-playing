@@ -14,6 +14,7 @@ use crate::listening::{
 };
 use crate::media::smtc::{MediaError, Smtc};
 use crate::media::{AllowList, MediaSession, now_playing};
+use crate::power::PowerEvent;
 use crate::problem::Problem;
 use crate::profile::{self, ProfileError};
 use crate::settings::Settings;
@@ -28,6 +29,10 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// How long Telegram holds a `getUpdates` call open waiting for an update.
 const LONG_POLL: Duration = Duration::from_secs(30);
+
+/// How long after a suspend the bio is left alone at most: the wake ends it, and this ends it
+/// should the wake go unheard.
+const ASLEEP_AT_MOST: Duration = Duration::from_secs(30);
 
 /// How long to wait after a failed `getUpdates` before calling again.
 const UPDATES_RETRY: Duration = Duration::from_secs(30);
@@ -81,7 +86,10 @@ pub struct Engine {
 impl Engine {
     /// Starts the engine on Tauri's async runtime, following the user's `settings`.
     #[must_use]
-    pub fn start(settings: watch::Receiver<Settings>) -> Self {
+    pub fn start(
+        settings: watch::Receiver<Settings>,
+        power: mpsc::UnboundedReceiver<PowerEvent>,
+    ) -> Self {
         let (stops, stop_requests) = mpsc::channel(1);
         let (publish, snapshot) = watch::channel(Snapshot::empty(None));
         let (paused, pause_requests) = watch::channel(false);
@@ -93,6 +101,7 @@ impl Engine {
             retry_requests,
             pause_control,
             settings,
+            power,
             publish,
         ));
         Self {
@@ -158,6 +167,7 @@ async fn run(
     mut retry_requests: watch::Receiver<u64>,
     pause_control: watch::Sender<bool>,
     mut settings: watch::Receiver<Settings>,
+    mut power: mpsc::UnboundedReceiver<PowerEvent>,
     publish: watch::Sender<Snapshot>,
 ) {
     let mut core = loop {
@@ -166,15 +176,23 @@ async fn run(
             Err(error) => {
                 eprintln!("Now Playing Status is idle: {error}");
                 publish.send_replace(Snapshot::empty(error.problem()));
-                tokio::select! {
-                    biased;
-                    stop = stop_requests.recv() => {
-                        if let Some(reply) = stop {
-                            let _ = reply.send(());
+                loop {
+                    tokio::select! {
+                        biased;
+                        stop = stop_requests.recv() => {
+                            if let Some(reply) = stop {
+                                let _ = reply.send(());
+                            }
+                            return;
                         }
-                        return;
+                        // Nothing of the app's is in the profile to put back: let it sleep.
+                        Some(event) = power.recv() => {
+                            if let PowerEvent::Suspending(ready) = event {
+                                let _ = ready.send(());
+                            }
+                        }
+                        Ok(()) = retry_requests.changed() => break,
                     }
-                    Ok(()) = retry_requests.changed() => {}
                 }
             }
         }
@@ -209,6 +227,21 @@ async fn run(
                 }
                 return;
             }
+            Some(event) = power.recv() => match event {
+                PowerEvent::Suspending(ready) => {
+                    core.settings = settings.borrow_and_update().clone();
+                    if core.settings.restore_on_quit_or_sleep {
+                        core.asleep_since = Some(Instant::now());
+                        core.restore().await;
+                    }
+                    let _ = ready.send(());
+                }
+                PowerEvent::Resumed => {
+                    core.asleep_since = None;
+                    core.pacer.reset();
+                    core.follow_playback().await;
+                }
+            },
             Ok(()) = retry_requests.changed() => {
                 core.pacer.reset();
                 core.follow_playback().await;
@@ -253,6 +286,8 @@ struct Core {
     pause_control: watch::Sender<bool>,
     /// When the bio was last read for a hand edit.
     edit_checked: Instant,
+    /// When the PC began to sleep, the user's own bio put back for it; `None` while awake.
+    asleep_since: Option<Instant>,
     settings: Settings,
     pacer: Pacer,
     written: Written,
@@ -287,6 +322,7 @@ impl Core {
             paused: false,
             pause_control,
             edit_checked: Instant::now(),
+            asleep_since: None,
             settings: Settings::default(),
             pacer: Pacer::default(),
             written: Written::default(),
@@ -334,7 +370,7 @@ impl Core {
 
     /// The bio the profile should show: the session's track, unless broadcasting is paused.
     fn wanted_bio(&self) -> Option<String> {
-        if self.paused {
+        if self.paused || self.asleep() {
             return None;
         }
         self.listening
@@ -375,7 +411,7 @@ impl Core {
             self.settings.edit_check.interval().is_some_and(|interval| {
                 now.saturating_duration_since(self.edit_checked) >= interval
             });
-        if self.paused || !due || !self.pacer.ready(now) {
+        if self.paused || self.asleep() || !due || !self.pacer.ready(now) {
             return;
         }
         // A read that went through leaves the pace of writes alone; a failed one waits as a
@@ -457,6 +493,13 @@ impl Core {
                 .await
                 .map(|_| false),
         }
+    }
+
+    /// The PC is going to sleep or asleep: music still playing must not write the track back
+    /// over the bio just restored for the sleep.
+    fn asleep(&self) -> bool {
+        self.asleep_since
+            .is_some_and(|since| since.elapsed() < ASLEEP_AT_MOST)
     }
 
     /// The state holds the user's own bio or emoji status, so the app's may be in its place.

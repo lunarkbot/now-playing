@@ -8,6 +8,8 @@ pub mod engine;
 pub mod flyout;
 pub mod listening;
 pub mod media;
+#[cfg(windows)]
+pub mod power;
 pub mod problem;
 pub mod profile;
 pub mod settings;
@@ -49,7 +51,11 @@ pub fn run() {
         .setup(|app| {
             use tauri::Manager as _;
             let settings = settings::SettingsStore::open()?;
-            let engine = engine::Engine::start(settings.subscribe());
+            let (power_events, power) = tokio::sync::mpsc::unbounded_channel();
+            if let Err(error) = power::watch(power_events) {
+                eprintln!("the bio will not be restored before sleep: {error}");
+            }
+            let engine = engine::Engine::start(settings.subscribe(), power);
             let snapshot = engine.snapshot();
             // Before the windows: a page's first command may need them.
             app.manage(settings);
