@@ -4,13 +4,16 @@
 //! access there, the Mini App sends [`GRANTED`] back, which arrives as a message from the
 //! owner (see [`crate::updates`]). Telegram offers no way to read whether access was granted.
 
-use crate::telegram::{Bot, KeyboardButton, ReplyMarkup, TelegramError, UserId, WebAppInfo};
+use crate::telegram::{
+    Bot, KeyboardButton, ReplyKeyboard, ReplyMarkup, TelegramError, UserId, WebAppInfo,
+};
 
 /// The Mini App, on GitHub Pages.
 pub const MINI_APP_URL: &str = "https://lunarkbot.github.io/now-playing/";
 
 /// What the Mini App sends once the owner allowed access.
-// `ACCESS_GRANTED` in `mini-app/src/access.ts` must match: a test holds them together.
+// `ACCESS_GRANTED` in `mini-app/src/access.ts` must match: a test in tools/invariants holds
+// them together.
 pub const GRANTED: &str = "emoji-status-access:allowed";
 
 const BUTTON: &str = "Allow emoji status";
@@ -26,7 +29,7 @@ const ACKNOWLEDGEMENT: &str = "Emoji status access granted. Now Playing Status t
 ///
 /// A [`TelegramError`] if the message cannot be sent, such as when the owner blocked the bot.
 pub async fn request(bot: &Bot, owner: UserId) -> Result<(), TelegramError> {
-    let keyboard = ReplyMarkup::Keyboard {
+    let keyboard = ReplyMarkup::Keyboard(ReplyKeyboard {
         keyboard: vec![vec![KeyboardButton {
             text: BUTTON.to_owned(),
             web_app: WebAppInfo {
@@ -35,7 +38,7 @@ pub async fn request(bot: &Bot, owner: UserId) -> Result<(), TelegramError> {
         }]],
         resize_keyboard: true,
         one_time_keyboard: true,
-    };
+    });
     bot.send_message(owner, REQUEST, &keyboard).await
 }
 
@@ -45,10 +48,8 @@ pub async fn request(bot: &Bot, owner: UserId) -> Result<(), TelegramError> {
 ///
 /// A [`TelegramError`] if the message cannot be sent.
 pub async fn acknowledge(bot: &Bot, owner: UserId) -> Result<(), TelegramError> {
-    let remove = ReplyMarkup::Remove {
-        remove_keyboard: true,
-    };
-    bot.send_message(owner, ACKNOWLEDGEMENT, &remove).await
+    bot.send_message(owner, ACKNOWLEDGEMENT, &ReplyMarkup::Remove)
+        .await
 }
 
 //region Unit Tests
@@ -63,15 +64,6 @@ mod tests {
 
     const SENT: &str =
         r#"{"ok":true,"result":{"message_id":3,"date":0,"chat":{"id":42,"type":"private"}}}"#;
-
-    #[test]
-    fn the_mini_app_sends_what_the_app_reads() {
-        let page = include_str!("../../mini-app/src/access.ts");
-        assert!(
-            page.contains(&format!("export const ACCESS_GRANTED = '{GRANTED}';")),
-            "mini-app/src/access.ts sends something other than {GRANTED:?}"
-        );
-    }
 
     #[tokio::test]
     async fn request_sends_the_owner_a_button_that_opens_the_mini_app() {

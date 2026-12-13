@@ -2,7 +2,8 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeStruct as _;
+use serde::{Deserialize, Serialize, Serializer};
 
 /// A Telegram user id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -47,23 +48,37 @@ pub struct WebAppData {
 }
 
 /// A keyboard the bot shows the user in place of the usual one, or takes away.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplyMarkup {
-    /// Rows of buttons, hidden again once one is used.
-    Keyboard {
-        /// The rows, top to bottom.
-        keyboard: Vec<Vec<KeyboardButton>>,
-        /// Fit the keyboard's height to its buttons.
-        resize_keyboard: bool,
-        /// Hide the keyboard once a button is used.
-        one_time_keyboard: bool,
-    },
+    /// Shows a keyboard.
+    Keyboard(ReplyKeyboard),
     /// Takes away a keyboard the bot showed before.
-    Remove {
-        /// Always `true`: Telegram requires the field.
-        remove_keyboard: bool,
-    },
+    Remove,
+}
+
+impl Serialize for ReplyMarkup {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Keyboard(keyboard) => keyboard.serialize(serializer),
+            Self::Remove => {
+                // Telegram's `ReplyKeyboardRemove`: the field is required and only `true` is valid.
+                let mut remove = serializer.serialize_struct("ReplyKeyboardRemove", 1)?;
+                remove.serialize_field("remove_keyboard", &true)?;
+                remove.end()
+            }
+        }
+    }
+}
+
+/// Rows of buttons in place of the user's keyboard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReplyKeyboard {
+    /// The rows, top to bottom.
+    pub keyboard: Vec<Vec<KeyboardButton>>,
+    /// Fit the keyboard's height to its buttons.
+    pub resize_keyboard: bool,
+    /// Hide the keyboard once a button is used.
+    pub one_time_keyboard: bool,
 }
 
 /// A keyboard button that opens a Mini App.
@@ -295,7 +310,7 @@ mod tests {
 
     #[test]
     fn keyboards_serialize_as_the_bot_api_reads_them() {
-        let keyboard = ReplyMarkup::Keyboard {
+        let keyboard = ReplyMarkup::Keyboard(ReplyKeyboard {
             keyboard: vec![vec![KeyboardButton {
                 text: "Allow".to_owned(),
                 web_app: WebAppInfo {
@@ -304,16 +319,13 @@ mod tests {
             }]],
             resize_keyboard: true,
             one_time_keyboard: true,
-        };
+        });
         assert_eq!(
             serde_json::to_string(&keyboard).unwrap(),
             r#"{"keyboard":[[{"text":"Allow","web_app":{"url":"https://example.com/"}}]],"resize_keyboard":true,"one_time_keyboard":true}"#
         );
         assert_eq!(
-            serde_json::to_string(&ReplyMarkup::Remove {
-                remove_keyboard: true
-            })
-            .unwrap(),
+            serde_json::to_string(&ReplyMarkup::Remove).unwrap(),
             r#"{"remove_keyboard":true}"#
         );
     }
