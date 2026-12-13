@@ -200,7 +200,8 @@ async fn run(
             stop = stop_requests.recv() => {
                 poller.abort();
                 // The settings as they are now: a change may still wait behind this branch.
-                if settings.borrow().restore_on_quit_or_sleep {
+                core.settings = settings.borrow_and_update().clone();
+                if core.settings.restore_on_quit_or_sleep {
                     core.restore().await;
                 }
                 if let Some(reply) = stop {
@@ -351,21 +352,11 @@ impl Core {
             // The players count as last read: a pause still puts the user's own bio back.
             Err(error) => eprintln!("{error}"),
         }
-        // While paused the restore that follows checks for itself; reading the bio costs a
-        // call only while it carries the app's text.
-        if !self.paused
-            && let Some(interval) = self.settings.edit_check.interval()
-            && now.saturating_duration_since(self.edit_checked) >= interval
-        {
-            self.edit_checked = now;
-            if let Err(error) = self.leave_hand_edits().await {
-                eprintln!("could not read the bio for a hand edit: {error}");
-            }
-        }
         let wanted = self.wanted_bio();
         let Some(change) = next_change(wanted.as_deref(), self.written.text(), self.saved()) else {
             // Nothing is left to write, so an earlier failure no longer stands.
             self.write_problem = None;
+            self.look_for_hand_edits(now).await;
             return;
         };
         if !self.pacer.ready(now) {
@@ -373,9 +364,32 @@ impl Core {
         }
         let result = self.apply(&change).await;
         self.written.record(change, matches!(result, Ok(true)));
+        self.settle(result.map(drop));
+    }
+
+    /// Between changes, reads the bio as often as the user picked, to notice a hand edit
+    /// before the next track. A change reads it itself, and a pause is followed by a restore
+    /// that does.
+    async fn look_for_hand_edits(&mut self, now: Instant) {
+        let due =
+            self.settings.edit_check.interval().is_some_and(|interval| {
+                now.saturating_duration_since(self.edit_checked) >= interval
+            });
+        if self.paused || !due || !self.pacer.ready(now) {
+            return;
+        }
+        // A read that went through leaves the pace of writes alone; a failed one waits as a
+        // failed write would, a rate limit included.
+        if let Err(error) = self.leave_hand_edits().await {
+            self.settle(Err(error));
+        }
+    }
+
+    /// Records how a call to Telegram went: its problem, if any, and when the next may go.
+    fn settle(&mut self, result: Result<(), ProfileError>) {
         self.write_problem = result.as_ref().err().map(Problem::of_profile);
         match result {
-            Ok(_) => self.pacer.written(Instant::now()),
+            Ok(()) => self.pacer.written(Instant::now()),
             Err(error) => {
                 eprintln!("could not update the profile: {error}");
                 self.pacer.failed(Instant::now(), &error);
@@ -412,9 +426,13 @@ impl Core {
     /// left alone: hands the bio over to them and pauses broadcasting until they resume it.
     /// Returns whether it did.
     async fn leave_hand_edits(&mut self) -> Result<bool, ProfileError> {
-        if !self.settings.leave_manual_edits
-            || !profile::bio_edited_by_hand(&self.bot, &self.state).await?
-        {
+        // A Business link that cannot write the bio fails the change on its own: reading the
+        // bio first would cost a call on every retry.
+        if !self.settings.leave_manual_edits || profile::check_bio_link(&self.state).is_err() {
+            return Ok(false);
+        }
+        self.edit_checked = Instant::now();
+        if !profile::bio_edited_by_hand(&self.bot, &self.state).await? {
             return Ok(false);
         }
         profile::hand_bio_over(&self.file, &mut self.state)?;

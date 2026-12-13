@@ -140,15 +140,14 @@ pub async fn set_bio(
             s.original_bio = Some(OriginalBio { bio: chat.bio })
         })?;
     }
+    let previous = forget_written(file, state)?;
     let written = bot
         .set_business_account_bio(&connection_id, Some(bio))
         .await;
-    if written.is_err() {
-        // After a failure the bio holds the old text, or the new one if the call landed
-        // unseen: comparing against either could take the app's own text for a hand edit.
+    if refused(&written) {
         let _ = commit(file, state, |s| {
-            s.written_bio = None;
-            if took_copy && refused(&written) {
+            s.written_bio = previous;
+            if took_copy {
                 s.original_bio = None;
             }
         });
@@ -156,6 +155,18 @@ pub async fn set_bio(
     written?;
     commit(file, state, |s| s.written_bio = Some(bio.to_owned()))?;
     Ok(())
+}
+
+/// Forgets the app's text before a change to the bio and returns it. Until the outcome is
+/// saved, the bio may hold the old text or the new one: a write that lands unseen, or a crash
+/// before its outcome is saved, must not leave the old text to be taken for a hand edit. A
+/// refusal leaves the bio as it was, so the caller puts the text back.
+fn forget_written(file: &StateFile, state: &mut State) -> Result<Option<String>, StateError> {
+    let previous = state.written_bio.clone();
+    if previous.is_some() {
+        commit(file, state, |s| s.written_bio = None)?;
+    }
+    Ok(previous)
 }
 
 /// Whether the user changed the bio by hand since the app last wrote it: it no longer holds
@@ -239,9 +250,17 @@ async fn restore_bio(bot: &Bot, file: &StateFile, state: &mut State) -> Result<b
     let Some(original) = &state.original_bio else {
         return Ok(false);
     };
-    let connection_id = writable_link(state)?.connection_id.as_str();
-    bot.set_business_account_bio(connection_id, original.bio.as_deref())
-        .await?;
+    let bio = original.bio.clone();
+    let connection_id = writable_link(state)?.connection_id.clone();
+    // Kept going when the state cannot be saved: putting the user's bio back comes first.
+    let previous = forget_written(file, state).unwrap_or_else(|_| state.written_bio.clone());
+    let restored = bot
+        .set_business_account_bio(&connection_id, bio.as_deref())
+        .await;
+    if refused(&restored) {
+        let _ = commit(file, state, |s| s.written_bio = previous);
+    }
+    restored?;
     commit(file, state, |s| {
         s.original_bio = None;
         s.written_bio = None;
@@ -436,15 +455,70 @@ mod tests {
         assert_eq!(file.load().unwrap().written_bio, None);
     }
 
+    /// An answer that is not the Bot API's: the write may have landed or not.
+    const UNREADABLE: &str = "<html>gateway timeout</html>";
+
     #[tokio::test]
-    async fn failed_write_forgets_the_written_text() {
-        let api = fake_api::serve(&[("setBusinessAccountBio", REFUSED)]);
-        let file = writable("failed-written");
+    async fn write_of_unknown_outcome_forgets_the_written_text() {
+        let api = fake_api::serve(&[("setBusinessAccountBio", UNREADABLE)]);
+        let file = writable("unknown-write");
         let mut state = written();
         let result = set_bio(&api.bot, &file, &mut state, "🎧 Other").await;
         assert!(result.is_err());
         assert_eq!(state.written_bio, None);
+        assert_eq!(file.load().unwrap().written_bio, None);
         assert!(state.original_bio.is_some(), "a copy taken earlier stays");
+    }
+
+    #[tokio::test]
+    async fn refused_write_keeps_the_written_text() {
+        let api = fake_api::serve(&[("setBusinessAccountBio", REFUSED)]);
+        let file = writable("refused-write");
+        let mut state = written();
+        let result = set_bio(&api.bot, &file, &mut state, "🎧 Other").await;
+        assert!(result.is_err());
+        assert_eq!(state.written_bio.as_deref(), Some("🎧 Song"));
+        assert_eq!(file.load().unwrap().written_bio.as_deref(), Some("🎧 Song"));
+    }
+
+    #[tokio::test]
+    async fn write_that_cannot_forget_the_old_text_is_not_sent() {
+        let api = fake_api::serve(&[("setBusinessAccountBio", OK)]);
+        let mut state = written();
+        let result = set_bio(
+            &api.bot,
+            &unwritable("stale-written"),
+            &mut state,
+            "🎧 Other",
+        )
+        .await;
+        assert!(matches!(result, Err(ProfileError::State(_))), "{result:?}");
+        assert!(
+            api.methods().is_empty(),
+            "wrote while the old text stayed on disk"
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_of_unknown_outcome_forgets_the_written_text() {
+        let api = fake_api::serve(&[("setBusinessAccountBio", UNREADABLE)]);
+        let file = writable("unknown-restore");
+        let mut state = written();
+        assert!(restore(&api.bot, &file, &mut state).await.is_err());
+        assert_eq!(state.written_bio, None);
+        assert!(
+            state.original_bio.is_some(),
+            "the copy waits for the next restore"
+        );
+    }
+
+    #[tokio::test]
+    async fn refused_restore_keeps_the_written_text() {
+        let api = fake_api::serve(&[("setBusinessAccountBio", REFUSED)]);
+        let file = writable("refused-restore");
+        let mut state = written();
+        assert!(restore(&api.bot, &file, &mut state).await.is_err());
+        assert_eq!(state.written_bio.as_deref(), Some("🎧 Song"));
     }
 
     #[tokio::test]

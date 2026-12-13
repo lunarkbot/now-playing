@@ -144,8 +144,12 @@ function BioPrefixInput({ prefix }: { prefix: string }) {
             setDraft(prefix);
             return;
         }
-        void saveSettings({ bioPrefix: draft }).then((kept) => {
-            setDraft(kept?.bioPrefix ?? prefix);
+        const sent = draft;
+        void saveSettings({ bioPrefix: sent }).then((kept) => {
+            // Typing that went on while the save was out wins over its answer.
+            setDraft((current) =>
+                current === sent ? (kept?.bioPrefix ?? prefix) : current,
+            );
         });
     };
 
