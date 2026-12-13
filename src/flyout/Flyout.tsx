@@ -75,7 +75,7 @@ export function Flyout() {
 }
 
 function Body({ snapshot }: { snapshot: Snapshot }) {
-    const paused = snapshot.status === 'paused';
+    const { paused } = snapshot;
     return (
         <>
             {snapshot.track === null ? (
@@ -84,10 +84,7 @@ function Body({ snapshot }: { snapshot: Snapshot }) {
                 <TrackCard
                     track={snapshot.track}
                     bio={snapshot.bio}
-                    restored={
-                        snapshot.status === 'paused' ||
-                        snapshot.status === 'idle'
-                    }
+                    restored={snapshot.restored}
                 />
             )}
             <Button
@@ -166,7 +163,7 @@ function BioPreview({ bio }: { bio: string }) {
                     {bio.length}/{BIO_LIMIT}
                 </span>
             </div>
-            <div className="rounded-[6px] bg-secondary px-2.5 py-[7px] leading-[18px]">
+            <div className="rounded-[6px] bg-secondary px-2.5 py-[7px] leading-[18px] wrap-break-word">
                 {bio}
             </div>
         </div>

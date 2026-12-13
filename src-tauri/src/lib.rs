@@ -45,9 +45,11 @@ pub fn run() {
                 let _ = window_vibrancy::apply_mica(&window, None);
             }
             let engine = engine::Engine::start();
-            flyout::create(app.handle(), engine.snapshot())?;
-            tray::create(app.handle(), engine.snapshot())?;
+            let snapshot = engine.snapshot();
+            // Before the windows: a page's first command may need it.
             app.manage(engine);
+            flyout::create(app.handle(), snapshot.clone())?;
+            tray::create(app.handle(), snapshot)?;
             Ok(())
         });
 

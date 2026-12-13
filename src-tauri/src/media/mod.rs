@@ -102,18 +102,15 @@ impl AllowList {
     }
 }
 
-/// The track to show: the first playing session's, if it has a title and is not a video or
+/// The session to broadcast: the first playing one with a title that is not a video or
 /// images.
 #[must_use]
-pub fn now_playing(sessions: &[MediaSession]) -> Option<&Track> {
-    sessions
-        .iter()
-        .find(|s| {
-            s.status == PlaybackStatus::Playing
-                && is_listenable(s.kind)
-                && !s.track.title.trim().is_empty()
-        })
-        .map(|s| &s.track)
+pub fn now_playing(sessions: &[MediaSession]) -> Option<&MediaSession> {
+    sessions.iter().find(|s| {
+        s.status == PlaybackStatus::Playing
+            && is_listenable(s.kind)
+            && !s.track.title.trim().is_empty()
+    })
 }
 
 /// The session to show: the one now playing, else one paused, if it has a title and is not a
@@ -205,7 +202,7 @@ mod tests {
             session("d", PlaybackStatus::Playing, "Later song"),
         ];
         assert_eq!(
-            now_playing(&sessions).map(|t| t.title.as_str()),
+            now_playing(&sessions).map(|s| s.track.title.as_str()),
             Some("Song")
         );
     }
@@ -255,7 +252,7 @@ mod tests {
         images.kind = MediaKind::Image;
         let song = session("c", PlaybackStatus::Playing, "Song");
         assert_eq!(
-            now_playing(&[video, images, song]).map(|t| t.title.as_str()),
+            now_playing(&[video, images, song]).map(|s| s.track.title.as_str()),
             Some("Song")
         );
     }
@@ -265,7 +262,7 @@ mod tests {
         let mut unknown = session("a", PlaybackStatus::Playing, "Song");
         unknown.kind = MediaKind::Unknown;
         assert_eq!(
-            now_playing(&[unknown]).map(|t| t.title.as_str()),
+            now_playing(&[unknown]).map(|s| s.track.title.as_str()),
             Some("Song")
         );
     }

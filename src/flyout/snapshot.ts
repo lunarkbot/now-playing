@@ -21,7 +21,11 @@ export interface Player {
 /** The engine as the windows show it: `Snapshot` in `src-tauri/src/snapshot.rs`. */
 export interface Snapshot {
     readonly status: Status;
-    /** The track playing, or else one paused. */
+    /** The user paused broadcasting, whatever `status` shows above it. */
+    readonly paused: boolean;
+    /** The user's own bio and emoji status are in place. */
+    readonly restored: boolean;
+    /** The track broadcast; else the one playing, or else one paused. */
     readonly track: ShownTrack | null;
     /** The text in the bio, while broadcasting. */
     readonly bio: string | null;
@@ -76,6 +80,10 @@ export function parseSnapshot(value: unknown): Snapshot | Error {
     if (status === undefined) {
         return new Error('status is not a known status');
     }
+    const { paused, restored } = value;
+    if (typeof paused !== 'boolean' || typeof restored !== 'boolean') {
+        return new Error('paused and restored need to be booleans');
+    }
     const track = parseTrack(value['track']);
     if (track instanceof Error) {
         return track;
@@ -96,5 +104,5 @@ export function parseSnapshot(value: unknown): Snapshot | Error {
         }
         players.push(player);
     }
-    return { status, track, bio, players };
+    return { status, paused, restored, track, bio, players };
 }

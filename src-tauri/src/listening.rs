@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::media::Track;
+use crate::media::{MediaSession, Track};
 use crate::profile::ProfileError;
 use crate::telegram::TelegramError;
 
@@ -57,15 +57,15 @@ pub fn status(in_session: bool, paused: bool, failing: bool, can_write_bio: bool
 /// stopped for [`END_GRACE`].
 #[derive(Debug, Default)]
 pub struct Listening {
-    /// The session's track and when it was last seen playing.
-    current: Option<(Track, Instant)>,
+    /// The player's session and when it was last seen playing.
+    current: Option<(MediaSession, Instant)>,
 }
 
 impl Listening {
     /// Takes in what plays at `now`.
-    pub fn observe(&mut self, now: Instant, playing: Option<&Track>) {
+    pub fn observe(&mut self, now: Instant, playing: Option<&MediaSession>) {
         match playing {
-            Some(track) => self.current = Some((track.clone(), now)),
+            Some(session) => self.current = Some((session.clone(), now)),
             None => {
                 let ended = self
                     .current
@@ -78,10 +78,16 @@ impl Listening {
         }
     }
 
+    /// The player's session as last seen playing; `None` between sessions.
+    #[must_use]
+    pub fn session(&self) -> Option<&MediaSession> {
+        self.current.as_ref().map(|(session, _)| session)
+    }
+
     /// The track of the session; `None` between sessions.
     #[must_use]
     pub fn track(&self) -> Option<&Track> {
-        self.current.as_ref().map(|(track, _)| track)
+        self.session().map(|session| &session.track)
     }
 }
 
@@ -133,6 +139,8 @@ impl Written {
 #[derive(Debug, Default)]
 pub struct Pacer {
     not_before: Option<Instant>,
+    /// The wait is for a failure, not the gap after a write.
+    after_failure: bool,
 }
 
 impl Pacer {
@@ -145,6 +153,7 @@ impl Pacer {
     /// A write went out at `now`.
     pub fn written(&mut self, now: Instant) {
         self.not_before = now.checked_add(MIN_WRITE_GAP);
+        self.after_failure = false;
     }
 
     /// A write failed at `now`: waits [`RETRY_DELAY`], or longer when Telegram asks to.
@@ -154,11 +163,21 @@ impl Pacer {
             _ => RETRY_DELAY,
         };
         self.not_before = now.checked_add(delay);
+        self.after_failure = true;
     }
 
     /// Lets the next write go out at once, such as when the Business connection changed.
     pub fn reset(&mut self) {
         self.not_before = None;
+        self.after_failure = false;
+    }
+
+    /// Lets the next write go out at once unless it waits for a failure: a pause or resume
+    /// skips the gap between writes, but must not cut short a rate limit.
+    pub fn skip_gap(&mut self) {
+        if !self.after_failure {
+            self.not_before = None;
+        }
     }
 }
 
@@ -184,6 +203,15 @@ mod tests {
         Track {
             title: title.to_owned(),
             artist: "Artist".to_owned(),
+        }
+    }
+
+    fn playing(title: &str) -> MediaSession {
+        MediaSession {
+            app_id: "Spotify.exe".to_owned(),
+            status: crate::media::PlaybackStatus::Playing,
+            kind: crate::media::MediaKind::Music,
+            track: track(title),
         }
     }
 
@@ -227,10 +255,10 @@ mod tests {
         let mut listening = Listening::default();
         assert_eq!(listening.track(), None);
 
-        listening.observe(start, Some(&track("One")));
+        listening.observe(start, Some(&playing("One")));
         assert_eq!(listening.track(), Some(&track("One")));
 
-        listening.observe(start + Duration::from_secs(1), Some(&track("Two")));
+        listening.observe(start + Duration::from_secs(1), Some(&playing("Two")));
         assert_eq!(listening.track(), Some(&track("Two")));
     }
 
@@ -238,7 +266,7 @@ mod tests {
     fn short_gap_between_tracks_keeps_the_session() {
         let start = Instant::now();
         let mut listening = Listening::default();
-        listening.observe(start, Some(&track("One")));
+        listening.observe(start, Some(&playing("One")));
         listening.observe(start + END_GRACE - Duration::from_millis(1), None);
         assert_eq!(listening.track(), Some(&track("One")));
     }
@@ -247,7 +275,7 @@ mod tests {
     fn session_ends_once_playback_stopped_for_the_grace() {
         let start = Instant::now();
         let mut listening = Listening::default();
-        listening.observe(start, Some(&track("One")));
+        listening.observe(start, Some(&playing("One")));
         listening.observe(start + Duration::from_secs(1), None);
         listening.observe(start + END_GRACE, None);
         assert_eq!(listening.track(), None);
@@ -257,8 +285,8 @@ mod tests {
     fn grace_counts_from_the_last_moment_seen_playing() {
         let start = Instant::now();
         let mut listening = Listening::default();
-        listening.observe(start, Some(&track("One")));
-        listening.observe(start + Duration::from_secs(4), Some(&track("One")));
+        listening.observe(start, Some(&playing("One")));
+        listening.observe(start + Duration::from_secs(4), Some(&playing("One")));
         listening.observe(start + END_GRACE, None);
         assert_eq!(listening.track(), Some(&track("One")));
     }
@@ -390,6 +418,34 @@ mod tests {
         pacer.failed(start, &ProfileError::NoBusinessLink);
         pacer.reset();
         assert!(pacer.ready(start));
+    }
+
+    #[test]
+    fn skipping_the_gap_lets_a_write_go_at_once() {
+        let start = Instant::now();
+        let mut pacer = Pacer::default();
+        pacer.written(start);
+        pacer.skip_gap();
+        assert!(pacer.ready(start));
+    }
+
+    #[test]
+    fn skipping_the_gap_keeps_a_rate_limit() {
+        let start = Instant::now();
+        let mut pacer = Pacer::default();
+        pacer.failed(start, &rate_limited(120));
+        pacer.skip_gap();
+        assert!(!pacer.ready(start + Duration::from_secs(119)));
+    }
+
+    #[test]
+    fn a_write_after_a_failure_makes_the_gap_skippable_again() {
+        let start = Instant::now();
+        let mut pacer = Pacer::default();
+        pacer.failed(start, &ProfileError::NoOwner);
+        pacer.written(start + RETRY_DELAY);
+        pacer.skip_gap();
+        assert!(pacer.ready(start + RETRY_DELAY));
     }
 }
 //endregion

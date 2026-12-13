@@ -12,7 +12,11 @@ use crate::media::{MediaSession, PlaybackStatus, current};
 pub struct Snapshot {
     /// What the app is doing.
     pub status: Status,
-    /// The track playing, or else one paused, in an allowed player.
+    /// The user paused broadcasting, whatever the status shows above it.
+    pub paused: bool,
+    /// The user's own bio and emoji status are in place: none of the app's is left to undo.
+    pub restored: bool,
+    /// The track broadcast; else the one playing, or else one paused, in an allowed player.
     pub track: Option<ShownTrack>,
     /// The text in the bio, while broadcasting.
     pub bio: Option<String>,
@@ -54,24 +58,43 @@ pub enum PlayerState {
     Idle,
 }
 
+/// What is being broadcast: the session and the bio written for it.
+#[derive(Debug, Clone, Copy)]
+pub struct Broadcast<'a> {
+    /// The player's session the bio follows, which may have just stopped.
+    pub session: &'a MediaSession,
+    /// The text in the bio.
+    pub bio: &'a str,
+}
+
 impl Snapshot {
     /// A snapshot with no sessions read, such as before the engine runs.
     #[must_use]
     pub fn empty(status: Status) -> Self {
-        Self::new(status, &[], None)
+        Self::new(status, false, true, &[], None)
     }
 
-    /// The snapshot of `sessions` in `status`; `bio` is shown only while broadcasting.
+    /// The snapshot of `sessions` in `status`. While `broadcast` is given, its session is the
+    /// track shown: the bio still carries it for a moment after the player stopped.
     #[must_use]
-    pub fn new(status: Status, sessions: &[MediaSession], bio: Option<String>) -> Self {
+    pub fn new(
+        status: Status,
+        paused: bool,
+        restored: bool,
+        sessions: &[MediaSession],
+        broadcast: Option<Broadcast<'_>>,
+    ) -> Self {
+        let shown = broadcast.map(|b| b.session).or_else(|| current(sessions));
         Self {
             status,
-            track: current(sessions).map(|session| ShownTrack {
+            paused,
+            restored,
+            track: shown.map(|session| ShownTrack {
                 title: session.track.title.clone(),
                 artist: session.track.artist.clone(),
                 player: player_name(&session.app_id),
             }),
-            bio: bio.filter(|_| status == Status::Broadcasting),
+            bio: broadcast.map(|b| b.bio.to_owned()),
             players: sessions
                 .iter()
                 .map(|session| Player {
@@ -154,10 +177,16 @@ mod tests {
             session("vlc.exe", PlaybackStatus::Stopped, "Old"),
             session("Spotify.exe", PlaybackStatus::Playing, "Midnight City"),
         ];
+        let broadcast = Broadcast {
+            session: &sessions[1],
+            bio: "🎧 M83 — Midnight City",
+        };
         let snapshot = Snapshot::new(
             Status::Broadcasting,
+            false,
+            false,
             &sessions,
-            Some("🎧 M83 — Midnight City".to_owned()),
+            Some(broadcast),
         );
         assert_eq!(
             snapshot.track,
@@ -184,22 +213,47 @@ mod tests {
     }
 
     #[test]
-    fn bio_is_shown_only_while_broadcasting() {
-        let sessions = [session("Spotify.exe", PlaybackStatus::Playing, "Song")];
-        for status in [Status::Idle, Status::Paused, Status::Error] {
-            let snapshot = Snapshot::new(status, &sessions, Some("🎧 M83 — Song".to_owned()));
-            assert_eq!(snapshot.bio, None, "{status:?}");
-        }
+    fn broadcast_track_stays_shown_after_its_player_stopped() {
+        let stopped = session("Spotify.exe", PlaybackStatus::Stopped, "Midnight City");
+        let paused = session("vlc.exe", PlaybackStatus::Paused, "Other song");
+        let broadcast = Broadcast {
+            session: &stopped,
+            bio: "🎧 M83 — Midnight City",
+        };
+        let snapshot = Snapshot::new(
+            Status::Broadcasting,
+            false,
+            false,
+            &[paused],
+            Some(broadcast),
+        );
+        assert_eq!(
+            snapshot.track.map(|track| (track.title, track.player)),
+            Some(("Midnight City".to_owned(), "Spotify".to_owned()))
+        );
+    }
+
+    #[test]
+    fn without_a_broadcast_there_is_no_bio_and_the_track_is_the_current_one() {
+        let sessions = [session("Spotify.exe", PlaybackStatus::Paused, "Song")];
+        let snapshot = Snapshot::new(Status::Paused, true, true, &sessions, None);
+        assert_eq!(snapshot.bio, None);
+        assert_eq!(
+            snapshot.track.map(|track| track.title).as_deref(),
+            Some("Song")
+        );
     }
 
     #[test]
     fn serializes_in_the_shape_the_windows_read() {
         let sessions = [session("Spotify.exe", PlaybackStatus::Paused, "Song")];
-        let json = serde_json::to_value(Snapshot::new(Status::Paused, &sessions, None));
+        let json = serde_json::to_value(Snapshot::new(Status::Paused, true, true, &sessions, None));
         assert_eq!(
             json.ok(),
             Some(serde_json::json!({
                 "status": "paused",
+                "paused": true,
+                "restored": true,
                 "track": { "title": "Song", "artist": "M83", "player": "Spotify" },
                 "bio": null,
                 "players": [{ "name": "Spotify", "state": "paused" }],

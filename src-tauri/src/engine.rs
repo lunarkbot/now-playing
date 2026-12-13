@@ -15,7 +15,7 @@ use crate::listening::{
 use crate::media::smtc::{MediaError, Smtc};
 use crate::media::{AllowList, MediaSession, now_playing};
 use crate::profile;
-use crate::snapshot::Snapshot;
+use crate::snapshot::{Broadcast, Snapshot};
 use crate::state::{State, StateError, StateFile};
 use crate::telegram::{Bot, TelegramError, Update};
 use crate::token::{BotToken, TokenError};
@@ -90,7 +90,11 @@ impl Engine {
 
     /// Pauses broadcasting, putting the user's own bio back, or resumes it.
     pub fn set_paused(&self, paused: bool) {
-        self.paused.send_replace(paused);
+        self.paused.send_if_modified(|current| {
+            let changed = *current != paused;
+            *current = paused;
+            changed
+        });
     }
 
     /// Marks the engine as stopping. Returns `false` if it already was.
@@ -155,7 +159,7 @@ async fn run(
             }
             Ok(()) = pause_requests.changed() => {
                 core.paused = *pause_requests.borrow_and_update();
-                core.pacer.reset();
+                core.pacer.skip_gap();
                 core.follow_playback().await;
             }
             Some((batch, applied)) = updates.recv() => {
@@ -230,7 +234,18 @@ impl Core {
             self.write_failing || self.poll_failing.load(Ordering::Relaxed),
             profile::can_write_bio(&self.state),
         );
-        Snapshot::new(status, &self.sessions, self.wanted_bio())
+        let wanted = self.wanted_bio();
+        let broadcast = match (status, self.listening.session(), wanted.as_deref()) {
+            (Status::Broadcasting, Some(session), Some(bio)) => Some(Broadcast { session, bio }),
+            _ => None,
+        };
+        Snapshot::new(
+            status,
+            self.paused,
+            !self.saved(),
+            &self.sessions,
+            broadcast,
+        )
     }
 
     /// The bio the profile should show: the session's track, unless broadcasting is paused.
@@ -243,15 +258,14 @@ impl Core {
 
     async fn follow_playback(&mut self) {
         let now = Instant::now();
-        let sessions = match self.smtc.sessions(&self.allow).await {
-            Ok(sessions) => sessions,
-            Err(error) => {
-                eprintln!("{error}");
-                return;
+        match self.smtc.sessions(&self.allow).await {
+            Ok(sessions) => {
+                self.listening.observe(now, now_playing(&sessions));
+                self.sessions = sessions;
             }
-        };
-        self.listening.observe(now, now_playing(&sessions));
-        self.sessions = sessions;
+            // The players count as last read: a pause still puts the user's own bio back.
+            Err(error) => eprintln!("{error}"),
+        }
         let wanted = self.wanted_bio();
         let Some(change) = next_change(wanted.as_deref(), self.written.text(), self.saved()) else {
             // Nothing is left to write, so an earlier failure no longer stands.

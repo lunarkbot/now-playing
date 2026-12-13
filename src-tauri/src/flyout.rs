@@ -58,6 +58,8 @@ pub fn create<R: Runtime>(
     app: &AppHandle<R>,
     mut snapshot: watch::Receiver<Snapshot>,
 ) -> tauri::Result<()> {
+    // Before the window: its page may call `fit_flyout` as soon as it exists.
+    app.manage(Mutex::new(Placement::default()));
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::default())
         .title("Now Playing Status")
         .inner_size(WIDTH, START_HEIGHT)
@@ -74,12 +76,15 @@ pub fn create<R: Runtime>(
     if let Err(error) = window_vibrancy::apply_acrylic(&window, None) {
         eprintln!("could not put Acrylic behind the flyout: {error}");
     }
-    app.manage(Mutex::new(Placement::default()));
     let app_for_events = app.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::Focused(false) = event {
+    window.on_window_event(move |event| match event {
+        WindowEvent::Focused(false) => hide(&app_for_events),
+        // Alt+F4 hides it: closed, it would be gone until the next start.
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
             hide(&app_for_events);
         }
+        _ => {}
     });
 
     let app = app.clone();
@@ -168,7 +173,21 @@ fn placement<R: Runtime>(app: &AppHandle<R>) -> std::sync::MutexGuard<'_, Placem
 
 /// Moves the flyout over `anchor`, within the work area of the monitor the tray icon is on.
 fn place<R: Runtime>(window: &WebviewWindow<R>, anchor: Area) -> tauri::Result<()> {
-    let size: PhysicalSize<u32> = window.outer_size()?;
+    let before = window.outer_size()?;
+    move_over(window, anchor, before)?;
+    // A monitor of another scale resizes the window as it arrives: place it by its new size.
+    let after = window.outer_size()?;
+    if after != before {
+        move_over(window, anchor, after)?;
+    }
+    Ok(())
+}
+
+fn move_over<R: Runtime>(
+    window: &WebviewWindow<R>,
+    anchor: Area,
+    size: PhysicalSize<u32>,
+) -> tauri::Result<()> {
     let monitor = window
         .monitor_from_point(f64::from(anchor.x), f64::from(anchor.y))?
         .or(window.primary_monitor()?);

@@ -27,9 +27,11 @@ export function useSnapshot(): Snapshot | undefined {
             heard = true;
             accept(event.payload);
         });
-        invoke('get_snapshot')
+        // Asked once listening: a snapshot sent in between would otherwise be missed.
+        unlisten
+            .then(() => (live ? invoke('get_snapshot') : undefined))
             .then((value) => {
-                if (!heard) {
+                if (!heard && value !== undefined) {
                     accept(value);
                 }
             })
@@ -38,9 +40,16 @@ export function useSnapshot(): Snapshot | undefined {
             });
         return () => {
             live = false;
-            void unlisten.then((stop) => {
-                stop();
-            });
+            unlisten
+                .then((stop) => {
+                    stop();
+                })
+                .catch((error: unknown) => {
+                    console.error(
+                        'Could not stop listening for snapshots:',
+                        error,
+                    );
+                });
         };
     }, []);
 

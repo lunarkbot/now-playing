@@ -5,6 +5,8 @@ import { parseSnapshot } from './snapshot.ts';
 /** The JSON `snapshot.rs` sends, as its serialization test pins it. */
 const SENT = {
     status: 'broadcasting',
+    paused: false,
+    restored: false,
     track: { title: 'Midnight City', artist: 'M83', player: 'Spotify' },
     bio: '🎧 M83 — Midnight City',
     players: [
@@ -19,7 +21,14 @@ describe('parseSnapshot', () => {
     });
 
     it('reads a snapshot with nothing playing', () => {
-        const idle = { status: 'idle', track: null, bio: null, players: [] };
+        const idle = {
+            status: 'idle',
+            paused: false,
+            restored: true,
+            track: null,
+            bio: null,
+            players: [],
+        };
         expect(parseSnapshot(idle)).toEqual(idle);
     });
 
@@ -32,6 +41,8 @@ describe('parseSnapshot', () => {
             { ...SENT, track: { title: 'A', artist: 'B' } },
         ],
         ['a numeric bio', { ...SENT, bio: 22 }],
+        ['paused missing', { ...SENT, paused: undefined }],
+        ['restored as a string', { ...SENT, restored: 'yes' }],
         ['players missing', { ...SENT, players: undefined }],
         [
             'a player in an unknown state',
