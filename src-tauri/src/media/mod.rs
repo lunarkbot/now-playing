@@ -138,29 +138,66 @@ fn is_listenable(kind: MediaKind, music_only: bool) -> bool {
     }
 }
 
-/// The AppUserModelIDs of browsers, and the programs behind them. A browser is never listed
-/// among the players: its one id covers every tab, not just the music.
-const BROWSERS: [&str; 12] = [
-    "MSEdge",
-    "msedge.exe",
-    "Chrome",
-    "chrome.exe",
-    "Brave",
-    "brave.exe",
-    "308046B0AF4A39CB",
-    "firefox.exe",
-    "Opera",
-    "opera.exe",
-    "Vivaldi",
-    "vivaldi.exe",
+/// Browsers by the id they give their media sessions. Chromium-based ones use their brand,
+/// sometimes followed by `.` and a suffix for the install, so a match is the name alone or
+/// the name and a suffix. A browser is never listed among the players: its one id covers
+/// every tab, not just the music.
+const BROWSER_IDS: [&str; 20] = [
+    "chrome",
+    "chromebeta",
+    "chromedev",
+    "chromecanary",
+    "chromium",
+    "msedge",
+    "msedgebeta",
+    "msedgedev",
+    "msedgecanary",
+    "brave",
+    "brave-browser",
+    "vivaldi",
+    "opera",
+    "opera gx",
+    "yandex",
+    "yandexbrowser",
+    "thorium",
+    // Firefox and Firefox Developer Edition, which name their sessions by a hash.
+    "308046b0af4a39cb",
+    "6f193ccc56814779",
+    // Arc, a packaged app: its publisher, then `.Arc_…`.
+    "thebrowsercompany",
 ];
 
-/// Whether `app_id` is a browser the app knows.
+/// The programs behind browsers, for those that name a session after their program.
+/// `browser.exe` is Yandex Browser's.
+const BROWSER_PROGRAMS: [&str; 15] = [
+    "chrome.exe",
+    "chromium.exe",
+    "msedge.exe",
+    "brave.exe",
+    "vivaldi.exe",
+    "opera.exe",
+    "browser.exe",
+    "thorium.exe",
+    "arc.exe",
+    "firefox.exe",
+    "waterfox.exe",
+    "librewolf.exe",
+    "floorp.exe",
+    "zen.exe",
+    "iexplore.exe",
+];
+
+/// Whether `app_id` belongs to a browser the app knows.
 #[must_use]
 pub fn is_browser(app_id: &str) -> bool {
-    BROWSERS
-        .iter()
-        .any(|browser| browser.eq_ignore_ascii_case(app_id))
+    let id = app_id.to_ascii_lowercase();
+    if BROWSER_PROGRAMS.contains(&id.as_str()) {
+        return true;
+    }
+    BROWSER_IDS.iter().any(|browser| {
+        id.strip_prefix(browser)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '_', '!']))
+    })
 }
 
 //region Unit Tests
@@ -301,11 +338,42 @@ mod tests {
 
     #[test]
     fn browsers_are_known_in_any_case() {
-        assert!(is_browser("MSEdge"));
-        assert!(is_browser("CHROME.EXE"));
-        assert!(is_browser("308046B0AF4A39CB"));
-        assert!(!is_browser("Spotify.exe"));
-        assert!(!is_browser("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"));
+        for app_id in [
+            "MSEdge",
+            "CHROME.EXE",
+            "308046B0AF4A39CB",
+            "Opera",
+            "opera.exe",
+            "Opera GX",
+            "Vivaldi",
+            "Brave",
+            "Yandex",
+            "browser.exe",
+            "librewolf.exe",
+        ] {
+            assert!(is_browser(app_id), "{app_id}");
+        }
+    }
+
+    #[test]
+    fn a_browser_with_an_install_suffix_is_known() {
+        assert!(is_browser("Chrome.UserData.ABCDEF"));
+        assert!(is_browser("Vivaldi.XYZ123"));
+        assert!(is_browser("TheBrowserCompany.Arc_ttt1ap7aakyb4!Arc"));
+    }
+
+    #[test]
+    fn players_named_like_a_browser_are_not_taken_for_one() {
+        for app_id in [
+            "Spotify.exe",
+            "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
+            "Operator.exe",
+            "chromecast-player.exe",
+            "foobar2000.exe",
+            "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic",
+        ] {
+            assert!(!is_browser(app_id), "{app_id}");
+        }
     }
 
     #[test]
