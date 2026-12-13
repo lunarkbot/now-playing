@@ -14,12 +14,13 @@ pub enum Problem {
     Internal,
     /// Telegram rejected the bot token.
     TokenRejected,
+    /// Telegram cannot be reached. Ahead of the Business link: what the app knows of that
+    /// link comes from Telegram, and cannot change while it is out of reach.
+    Offline,
     /// The bot is not connected, or switched off, in Telegram Business.
     BusinessDisconnected,
     /// The Business connection does not let the bot edit the bio.
     NoBioRight,
-    /// Telegram cannot be reached.
-    Offline,
     /// Telegram refused a call.
     Refused,
 }
@@ -114,6 +115,14 @@ mod tests {
     fn telegram_failure_of_a_profile_change_keeps_its_cause() {
         let error = ProfileError::Telegram(refusal(401));
         assert_eq!(Problem::of_profile(&error), Problem::TokenRejected);
+    }
+
+    #[test]
+    fn being_offline_outweighs_a_business_link_it_keeps_from_updating() {
+        let shown = [Problem::BusinessDisconnected, Problem::Offline]
+            .into_iter()
+            .min();
+        assert_eq!(shown, Some(Problem::Offline));
     }
 
     #[test]

@@ -43,30 +43,40 @@ const STATUS_PILLS: Record<
 /** How long the copy button shows its check mark. */
 const COPIED_FOR_MS = 1500;
 
-const PROBLEMS: Record<Problem, { title: string; detail: string }> = {
+/** The words for each problem; `unreachable` when it keeps the bot out of reach. */
+const PROBLEMS: Record<
+    Problem,
+    { title: string; detail: string; unreachable: boolean }
+> = {
     tokenRejected: {
         title: "Can't reach your bot",
         detail: 'Telegram rejected the token. It may have been revoked in BotFather.',
+        unreachable: true,
     },
     offline: {
         title: "Can't reach your bot",
         detail: "Telegram can't be reached. Check your internet connection.",
+        unreachable: true,
     },
     refused: {
         title: "Can't reach your bot",
         detail: 'Telegram refused the last change. The app keeps trying.',
+        unreachable: true,
     },
     businessDisconnected: {
         title: "Can't change your bio",
         detail: 'The bot is disconnected in Telegram Business. Connect it again in Telegram Business › Chatbots.',
+        unreachable: false,
     },
     noBioRight: {
         title: "Can't change your bio",
         detail: 'The bot may not edit your bio. Allow it in Telegram Business › Chatbots.',
+        unreachable: false,
     },
     internal: {
         title: 'Something went wrong',
         detail: 'The app could not read or save its own data, or the media controls of Windows.',
+        unreachable: false,
     },
 };
 
@@ -134,7 +144,9 @@ function Body({ snapshot }: { snapshot: Snapshot }) {
                     bio={snapshot.bio}
                     note={
                         failing
-                            ? 'unreachable'
+                            ? problem !== null && PROBLEMS[problem].unreachable
+                                ? 'unreachable'
+                                : null
                             : snapshot.restored
                               ? 'restored'
                               : null
@@ -232,19 +244,21 @@ function Note({ icon, children }: { icon: ReactNode; children: ReactNode }) {
 
 /** Puts `text` on the clipboard; a check mark and "Copied" answer for a moment. */
 function CopyButton({ text }: { text: string }) {
-    const [copied, setCopied] = useState(false);
+    // A new object per click restarts the timer; the text keeps "Copied" off another track.
+    const [lastCopy, setLastCopy] = useState<{ text: string } | null>(null);
+    const copied = lastCopy?.text === text;
 
     useEffect(() => {
-        if (!copied) {
+        if (lastCopy === null) {
             return;
         }
         const timer = setTimeout(() => {
-            setCopied(false);
+            setLastCopy(null);
         }, COPIED_FOR_MS);
         return () => {
             clearTimeout(timer);
         };
-    }, [copied]);
+    }, [lastCopy]);
 
     return (
         <button
@@ -260,7 +274,7 @@ function CopyButton({ text }: { text: string }) {
                 navigator.clipboard
                     .writeText(text)
                     .then(() => {
-                        setCopied(true);
+                        setLastCopy({ text });
                     })
                     .catch((error: unknown) => {
                         console.error('Could not copy the track:', error);

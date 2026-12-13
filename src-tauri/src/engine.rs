@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use tauri::async_runtime;
-use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 
 use crate::listening::{
@@ -63,18 +63,16 @@ impl StartError {
     }
 }
 
-enum Command {
-    /// Try again now what failed: open the engine, call Telegram, write the profile.
-    Retry,
-    /// Put the user's own profile back, answer, and stop.
-    Stop(oneshot::Sender<()>),
-}
+/// A request to put the user's own profile back and stop, answered once done.
+type StopRequest = oneshot::Sender<()>;
 
 /// A handle to the running engine.
 pub struct Engine {
-    commands: mpsc::Sender<Command>,
+    stops: mpsc::Sender<StopRequest>,
     snapshot: watch::Receiver<Snapshot>,
     paused: watch::Sender<bool>,
+    /// Counts the user's retries; the engine and the poller each watch it.
+    retries: watch::Sender<u64>,
     stopping: AtomicBool,
     stopped: AtomicBool,
 }
@@ -83,14 +81,16 @@ impl Engine {
     /// Starts the engine on Tauri's async runtime.
     #[must_use]
     pub fn start() -> Self {
-        let (commands, receiver) = mpsc::channel(1);
+        let (stops, stop_requests) = mpsc::channel(1);
         let (publish, snapshot) = watch::channel(Snapshot::empty(None));
         let (paused, pause_requests) = watch::channel(false);
-        async_runtime::spawn(run(receiver, pause_requests, publish));
+        let (retries, retry_requests) = watch::channel(0);
+        async_runtime::spawn(run(stop_requests, pause_requests, retry_requests, publish));
         Self {
-            commands,
+            stops,
             snapshot,
             paused,
+            retries,
             stopping: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
         }
@@ -111,9 +111,11 @@ impl Engine {
         });
     }
 
-    /// Tries again at once what failed. A retry already waiting makes this one redundant.
+    /// Tries again at once what failed: opening the engine, calling Telegram, writing the
+    /// profile.
     pub fn retry(&self) {
-        let _ = self.commands.try_send(Command::Retry);
+        self.retries
+            .send_modify(|count| *count = count.wrapping_add(1));
     }
 
     /// Marks the engine as stopping. Returns `false` if it already was.
@@ -130,17 +132,21 @@ impl Engine {
     /// [`STOP_TIMEOUT`].
     pub async fn stop(&self) {
         let (reply, done) = oneshot::channel();
-        // A send fails once the engine has ended, such as when it could not start.
-        if self.commands.send(Command::Stop(reply)).await.is_ok() {
-            let _ = tokio::time::timeout(STOP_TIMEOUT, done).await;
-        }
+        let stopped = async {
+            // A send fails once the engine has stopped.
+            if self.stops.send(reply).await.is_ok() {
+                let _ = done.await;
+            }
+        };
+        let _ = tokio::time::timeout(STOP_TIMEOUT, stopped).await;
         self.stopped.store(true, Ordering::SeqCst);
     }
 }
 
 async fn run(
-    mut commands: mpsc::Receiver<Command>,
+    mut stop_requests: mpsc::Receiver<StopRequest>,
     mut pause_requests: watch::Receiver<bool>,
+    mut retry_requests: watch::Receiver<u64>,
     publish: watch::Sender<Snapshot>,
 ) {
     let mut core = loop {
@@ -149,13 +155,15 @@ async fn run(
             Err(error) => {
                 eprintln!("Now Playing Status is idle: {error}");
                 publish.send_replace(Snapshot::empty(error.problem()));
-                match commands.recv().await {
-                    Some(Command::Retry) => {}
-                    Some(Command::Stop(reply)) => {
-                        let _ = reply.send(());
+                tokio::select! {
+                    biased;
+                    stop = stop_requests.recv() => {
+                        if let Some(reply) = stop {
+                            let _ = reply.send(());
+                        }
                         return;
                     }
-                    None => return,
+                    Ok(()) = retry_requests.changed() => {}
                 }
             }
         }
@@ -167,7 +175,7 @@ async fn run(
         core.state.update_offset,
         updates_sender,
         Arc::clone(&core.poll_problem),
-        Arc::clone(&core.wake_poller),
+        retry_requests.clone(),
     ));
     let mut tick = tokio::time::interval(POLL_INTERVAL);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -177,24 +185,18 @@ async fn run(
         // connection behind a write that would use the old one.
         tokio::select! {
             biased;
-            command = commands.recv() => match command {
-                Some(Command::Retry) => {
-                    core.pacer.reset();
-                    core.wake_poller.notify_waiters();
-                    core.follow_playback().await;
-                }
-                Some(Command::Stop(reply)) => {
-                    poller.abort();
-                    core.restore().await;
+            stop = stop_requests.recv() => {
+                poller.abort();
+                core.restore().await;
+                if let Some(reply) = stop {
                     let _ = reply.send(());
-                    return;
                 }
-                None => {
-                    poller.abort();
-                    core.restore().await;
-                    return;
-                }
-            },
+                return;
+            }
+            Ok(()) = retry_requests.changed() => {
+                core.pacer.reset();
+                core.follow_playback().await;
+            }
             Ok(()) = pause_requests.changed() => {
                 core.paused = *pause_requests.borrow_and_update();
                 core.pacer.skip_gap();
@@ -233,8 +235,6 @@ struct Core {
     write_problem: Option<Problem>,
     /// Why the last `getUpdates` failed; set by the poller.
     poll_problem: Arc<Mutex<Option<Problem>>>,
-    /// Cuts short the poller's wait after a failure.
-    wake_poller: Arc<Notify>,
 }
 
 impl Core {
@@ -264,7 +264,6 @@ impl Core {
             written: Written::default(),
             write_problem: None,
             poll_problem: Arc::new(Mutex::new(None)),
-            wake_poller: Arc::new(Notify::new()),
         })
     }
 
@@ -391,10 +390,27 @@ async fn poll_updates(
     mut offset: Option<i64>,
     updates: mpsc::Sender<Batch>,
     problem: Arc<Mutex<Option<Problem>>>,
-    wake: Arc<Notify>,
+    mut retries: watch::Receiver<u64>,
 ) {
+    // After a failure or a retry, a call that returns at once tells whether Telegram is back;
+    // a long poll would keep the error up for its whole wait.
+    let mut recovering = false;
     loop {
-        let polled = bot.get_updates(offset, LONG_POLL).await;
+        let wait = if recovering {
+            Duration::ZERO
+        } else {
+            LONG_POLL
+        };
+        let polled = tokio::select! {
+            polled = bot.get_updates(offset, wait) => polled,
+            // A retry cuts short a call that may hang on a dead connection. Nothing is lost:
+            // the offset moves on only once a batch is saved.
+            Ok(()) = retries.changed() => {
+                recovering = true;
+                continue;
+            }
+        };
+        recovering = polled.is_err();
         *problem.lock().unwrap_or_else(PoisonError::into_inner) =
             polled.as_ref().err().map(Problem::of_telegram);
         match polled {
@@ -414,7 +430,7 @@ async fn poll_updates(
                 eprintln!("{error}");
                 tokio::select! {
                     () = tokio::time::sleep(retry_delay(UPDATES_RETRY, &error)) => {}
-                    () = wake.notified() => {}
+                    Ok(()) = retries.changed() => {}
                 }
             }
         }
