@@ -17,7 +17,8 @@
         "title": "Now Playing Status",
         "width": 480,
         "height": 600,
-        "resizable": false
+        "resizable": false,
+        "transparent": true
       }
     ],
     "security": {

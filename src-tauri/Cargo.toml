@@ -36,6 +36,9 @@ tokio = { version = "1", features = ["macros", "sync", "time"] }
 ico = "0.6"
 # Reads the taskbar theme; already in the tree through reqwest.
 windows-registry = "0.6"
+# Mica behind the windows. Tauri's own `set_effects` drops the result, and without it the
+# window cannot tell that Mica is missing and paint a solid background instead.
+window-vibrancy = "0.8"
 keyring-core = "1"
 windows-native-keyring-store = "1"
 # The same version Tauri builds, so the crate compiles once.

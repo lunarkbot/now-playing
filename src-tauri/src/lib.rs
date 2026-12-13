@@ -1,6 +1,8 @@
 //! Now Playing Status: shows the music playing on this PC in the user's Telegram status.
 
 #[cfg(windows)]
+pub mod commands;
+#[cfg(windows)]
 pub mod engine;
 pub mod listening;
 pub mod media;
@@ -24,13 +26,22 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {}));
     #[cfg(windows)]
-    let builder = builder.setup(|app| {
-        use tauri::Manager as _;
-        let engine = engine::Engine::start();
-        tray::create(app.handle(), engine.status())?;
-        app.manage(engine);
-        Ok(())
-    });
+    let builder = builder
+        .invoke_handler(tauri::generate_handler![
+            commands::window::apply_window_backdrop
+        ])
+        .setup(|app| {
+            use tauri::Manager as _;
+            // The window is transparent: Mica in the system theme keeps it from showing through
+            // until the page tints it.
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window_vibrancy::apply_mica(&window, None);
+            }
+            let engine = engine::Engine::start();
+            tray::create(app.handle(), engine.status())?;
+            app.manage(engine);
+            Ok(())
+        });
 
     match builder.build(context) {
         Ok(app) => app.run(on_event),
