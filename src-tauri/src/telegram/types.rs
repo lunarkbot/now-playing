@@ -1,0 +1,311 @@
+//! Bot API types the app reads and writes, trimmed to the fields it uses.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+/// A Telegram user id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct UserId(pub i64);
+
+impl fmt::Display for UserId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// One incoming update from `getUpdates`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Update {
+    /// Increasing id; the next `getUpdates` offset is the last id plus one.
+    pub update_id: i64,
+    /// A message sent to the bot.
+    pub message: Option<Message>,
+    /// The bot was connected to or disconnected from a Telegram Business account.
+    pub business_connection: Option<BusinessConnection>,
+}
+
+/// A message sent to the bot.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Message {
+    /// The sender; absent for messages sent on behalf of a chat.
+    pub from: Option<User>,
+    /// The chat the message was sent in.
+    pub chat: Chat,
+    /// The text, for text messages.
+    pub text: Option<String>,
+}
+
+/// The chat a message was sent in.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Chat {
+    /// Whether the chat is a private chat with the bot, a group or a channel.
+    #[serde(rename = "type")]
+    pub kind: ChatKind,
+}
+
+/// The type of a chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatKind {
+    /// A private chat between one user and the bot.
+    Private,
+    /// A basic group.
+    Group,
+    /// A supergroup.
+    Supergroup,
+    /// A channel.
+    Channel,
+    /// A chat type newer than this build.
+    #[serde(other)]
+    Other,
+}
+
+/// A Telegram user or bot.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct User {
+    /// The user id.
+    pub id: UserId,
+    /// Whether this is a bot.
+    pub is_bot: bool,
+    /// The first name.
+    pub first_name: String,
+    /// The last name.
+    pub last_name: Option<String>,
+    /// The username, without the `@`.
+    pub username: Option<String>,
+}
+
+impl User {
+    /// The name to show the user when asking who this is: full name and username.
+    #[must_use]
+    pub fn display_name(&self) -> String {
+        let mut name = self.first_name.clone();
+        if let Some(last) = &self.last_name {
+            name.push(' ');
+            name.push_str(last);
+        }
+        if let Some(username) = &self.username {
+            name.push_str(" (@");
+            name.push_str(username);
+            name.push(')');
+        }
+        name
+    }
+}
+
+/// The bot's connection to a user's Telegram Business account.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct BusinessConnection {
+    /// The connection id, passed to the methods that act on the account.
+    pub id: String,
+    /// The user who connected the bot.
+    pub user: User,
+    /// What the bot may do on the account; absent when it may do nothing.
+    pub rights: Option<BusinessBotRights>,
+    /// False once the user disconnects the bot.
+    pub is_enabled: bool,
+}
+
+/// What a business bot may do on the account it is connected to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct BusinessBotRights {
+    /// The bot may change the account's bio.
+    // Telegram omits a right the bot does not hold instead of sending `false`.
+    #[serde(default)]
+    pub can_edit_bio: bool,
+}
+
+/// The parts of a `getChat` answer the app reads: the user's own bio and emoji status.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ChatFullInfo {
+    /// The bio; absent when empty.
+    pub bio: Option<String>,
+    /// The custom emoji of the emoji status; absent when no status is set.
+    pub emoji_status_custom_emoji_id: Option<CustomEmojiId>,
+    /// When the emoji status expires, in Unix seconds; absent when it does not.
+    pub emoji_status_expiration_date: Option<i64>,
+}
+
+impl ChatFullInfo {
+    /// The emoji status, if one is set.
+    #[must_use]
+    pub fn emoji_status(&self) -> Option<EmojiStatus> {
+        self.emoji_status_custom_emoji_id
+            .as_ref()
+            .map(|id| EmojiStatus {
+                custom_emoji_id: id.clone(),
+                expires_at: self.emoji_status_expiration_date,
+            })
+    }
+}
+
+/// The id of a custom emoji: a positive 64-bit number, written in decimal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct CustomEmojiId(String);
+
+/// Text that is not a custom emoji id.
+#[derive(Debug, thiserror::Error)]
+#[error("a custom emoji id is a positive number, such as 5368324170671202286")]
+pub struct InvalidCustomEmojiId;
+
+impl CustomEmojiId {
+    /// Parses an id, ignoring the whitespace around it that a paste often brings.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidCustomEmojiId`] if the text is not a positive decimal number that fits 64 bits.
+    pub fn parse(text: &str) -> Result<Self, InvalidCustomEmojiId> {
+        let id = text.trim();
+        // Telegram reads a malformed id as 0 and clears the status, answering success.
+        let valid =
+            id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<i64>().is_ok_and(|n| n > 0);
+        if valid {
+            Ok(Self(id.to_owned()))
+        } else {
+            Err(InvalidCustomEmojiId)
+        }
+    }
+
+    /// The id as Telegram takes it.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for CustomEmojiId {
+    type Error = InvalidCustomEmojiId;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::parse(&text)
+    }
+}
+
+impl From<CustomEmojiId> for String {
+    fn from(id: CustomEmojiId) -> Self {
+        id.0
+    }
+}
+
+/// An emoji status: a custom emoji next to the user's name, optionally until a set time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmojiStatus {
+    /// The custom emoji id.
+    pub custom_emoji_id: CustomEmojiId,
+    /// When the status expires, in Unix seconds; `None` keeps it until changed.
+    pub expires_at: Option<i64>,
+}
+
+//region Unit Tests
+#[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "tests fail loudly on a bad fixture"
+)]
+mod tests {
+    use super::*;
+
+    fn parse<T: serde::de::DeserializeOwned>(json: &str) -> T {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn private_start_message_parses() {
+        let update: Update = parse(
+            r#"{"update_id":10,"message":{"message_id":1,"date":1700000000,
+                "from":{"id":42,"is_bot":false,"first_name":"Ada","last_name":"L","username":"ada","language_code":"en"},
+                "chat":{"id":42,"type":"private","first_name":"Ada"},
+                "text":"/start","entities":[{"offset":0,"length":6,"type":"bot_command"}]}}"#,
+        );
+        let message = update.message.unwrap();
+        assert_eq!(update.update_id, 10);
+        assert_eq!(message.chat.kind, ChatKind::Private);
+        assert_eq!(message.text.as_deref(), Some("/start"));
+        assert_eq!(message.from.unwrap().display_name(), "Ada L (@ada)");
+        assert_eq!(update.business_connection, None);
+    }
+
+    #[test]
+    fn unknown_chat_type_parses_as_other() {
+        let chat: Chat = parse(r#"{"id":1,"type":"something_new"}"#);
+        assert_eq!(chat.kind, ChatKind::Other);
+    }
+
+    #[test]
+    fn business_connection_with_bio_right_parses() {
+        let update: Update = parse(
+            r#"{"update_id":11,"business_connection":{"id":"conn-1",
+                "user":{"id":42,"is_bot":false,"first_name":"Ada"},"user_chat_id":42,"date":1700000000,
+                "rights":{"can_edit_bio":true,"can_read_messages":true},"is_enabled":true}}"#,
+        );
+        let connection = update.business_connection.unwrap();
+        assert_eq!(connection.id, "conn-1");
+        assert_eq!(connection.user.id, UserId(42));
+        assert!(connection.is_enabled);
+        assert_eq!(
+            connection.rights,
+            Some(BusinessBotRights { can_edit_bio: true })
+        );
+    }
+
+    #[test]
+    fn omitted_bio_right_parses_as_false() {
+        let connection: BusinessConnection = parse(
+            r#"{"id":"c","user":{"id":1,"is_bot":false,"first_name":"A"},"user_chat_id":1,"date":0,
+                "rights":{"can_reply":true},"is_enabled":true}"#,
+        );
+        assert_eq!(
+            connection.rights,
+            Some(BusinessBotRights {
+                can_edit_bio: false
+            })
+        );
+    }
+
+    #[test]
+    fn chat_full_info_yields_emoji_status() {
+        let info: ChatFullInfo = parse(
+            r#"{"id":42,"type":"private","bio":"hi","accent_color_id":1,"max_reaction_count":11,
+                "emoji_status_custom_emoji_id":"5368324170671202286","emoji_status_expiration_date":1700000600}"#,
+        );
+        assert_eq!(info.bio.as_deref(), Some("hi"));
+        assert_eq!(
+            info.emoji_status(),
+            Some(EmojiStatus {
+                custom_emoji_id: CustomEmojiId::parse("5368324170671202286").unwrap(),
+                expires_at: Some(1_700_000_600),
+            })
+        );
+    }
+
+    #[test]
+    fn custom_emoji_id_is_a_positive_number() {
+        assert_eq!(
+            CustomEmojiId::parse(" 5368324170671202286\n")
+                .unwrap()
+                .as_str(),
+            "5368324170671202286"
+        );
+        for text in ["", "0", "-5", "+5", "🎧", "12a", "99999999999999999999"] {
+            assert!(CustomEmojiId::parse(text).is_err(), "accepted {text:?}");
+        }
+    }
+
+    #[test]
+    fn malformed_custom_emoji_id_is_refused_when_read() {
+        let result =
+            serde_json::from_str::<EmojiStatus>(r#"{"custom_emoji_id":"🎧","expires_at":null}"#);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn chat_full_info_without_status_or_bio() {
+        let info: ChatFullInfo = parse(r#"{"id":42,"type":"private"}"#);
+        assert_eq!(info.bio, None);
+        assert_eq!(info.emoji_status(), None);
+    }
+}
+//endregion

@@ -1,4 +1,4 @@
-# Now Playing task runner. `just` is a dev-only tool: cargo install just
+# Now Playing Status task runner. `just` is a dev-only tool: cargo install just
 # Run `just` with no arguments to list the recipes.
 
 set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
@@ -69,6 +69,12 @@ icons:
 # Run the app with hot reload.
 dev:
     pnpm exec tauri dev
+
+# Debug CLI over the core, against a real player and bot: `just debug sessions`. `just debug` lists the commands.
+# `--%` keeps `(Remix)` or `#1` in a bio as text, but PowerShell still acts on `|`, expands
+# `%VAR%` and drops `"`. For such text, run `cargo run --example debug -- …` directly.
+debug *args:
+    cargo run --quiet --manifest-path {{cargo_manifest}} --example debug --% -- {{args}}
 
 # Release build with the installer.
 build:

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Now Playing",
-  "mainBinaryName": "NowPlaying",
+  "productName": "Now Playing Status",
+  "mainBinaryName": "NowPlayingStatus",
   "version": "0.1.0",
   "identifier": "dev.lunarkbot.now-playing",
   "build": {
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Now Playing",
+        "title": "Now Playing Status",
         "width": 480,
         "height": 600,
         "resizable": false

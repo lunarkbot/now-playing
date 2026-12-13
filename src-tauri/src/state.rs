@@ -1,0 +1,319 @@
+//! What the app remembers between runs: the owner, the Business connection, the update
+//! offset, and the user's own bio and emoji status while the app's are in their place.
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::telegram::{EmojiStatus, User, UserId};
+
+/// Must match `identifier` in `tauri.conf.json`, so the app and the debug CLI share one file.
+const APP_DIR: &str = "dev.lunarkbot.now-playing";
+const FILE_NAME: &str = "state.json";
+
+/// The saved state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    /// The bot the owner, the Business connection and the offset below belong to.
+    pub bot: Option<UserId>,
+    /// The Telegram user the bot works for; `None` until the user confirms one.
+    pub owner: Option<Owner>,
+    /// The owner's Business connection to the bot, as last reported.
+    pub business: Option<BusinessLink>,
+    /// The `getUpdates` offset: the id after the last update handled.
+    pub update_offset: Option<i64>,
+    /// Present while the app's text is in the bio: the bio to put back.
+    pub original_bio: Option<OriginalBio>,
+    /// Present while the app's emoji status is set: the status to put back.
+    pub original_emoji_status: Option<OriginalEmojiStatus>,
+}
+
+impl State {
+    /// Ties the state to `bot`. Another bot than before drops what belonged to the old one:
+    /// the owner binding, the Business connection and the update offset, since update ids are
+    /// counted per bot. The user's own saved bio and status stay, to be restored. Returns
+    /// whether anything was dropped.
+    pub fn use_bot(&mut self, bot: UserId) -> bool {
+        if self.bot == Some(bot) {
+            return false;
+        }
+        let dropped =
+            self.owner.is_some() || self.business.is_some() || self.update_offset.is_some();
+        *self = Self {
+            bot: Some(bot),
+            original_bio: self.original_bio.take(),
+            original_emoji_status: self.original_emoji_status.take(),
+            ..Self::default()
+        };
+        dropped
+    }
+}
+
+/// The Telegram user the bot works for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Owner {
+    /// The user id.
+    pub id: UserId,
+    /// The name shown when the owner was confirmed.
+    pub name: String,
+}
+
+impl From<&User> for Owner {
+    fn from(user: &User) -> Self {
+        Self {
+            id: user.id,
+            name: user.display_name(),
+        }
+    }
+}
+
+/// The owner's Business connection to the bot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BusinessLink {
+    /// The connection id.
+    pub connection_id: String,
+    /// The owner granted the right to edit the bio.
+    pub can_edit_bio: bool,
+    /// The owner has not disconnected the bot.
+    pub is_enabled: bool,
+}
+
+/// The user's own bio, saved before the app's text replaced it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OriginalBio {
+    /// The bio; `None` when it was empty.
+    pub bio: Option<String>,
+}
+
+/// The user's own emoji status, saved before the app's replaced it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OriginalEmojiStatus {
+    /// The status; `None` when none was set.
+    pub status: Option<EmojiStatus>,
+}
+
+/// The state file could not be found, read or written.
+#[derive(Debug, thiserror::Error)]
+pub enum StateError {
+    /// `%APPDATA%` is not set.
+    #[error("the APPDATA environment variable is not set, so there is nowhere to keep the state")]
+    NoAppData,
+    /// The file exists and could not be read.
+    #[error("could not read {}: {source}", path.display())]
+    Read {
+        /// The state file.
+        path: PathBuf,
+        /// The cause.
+        source: io::Error,
+    },
+    /// The file does not hold a valid state.
+    #[error("{} is not a valid state file: {source}", path.display())]
+    Parse {
+        /// The state file.
+        path: PathBuf,
+        /// The cause.
+        source: serde_json::Error,
+    },
+    /// The file could not be written.
+    #[error("could not write {}: {source}", path.display())]
+    Write {
+        /// The state file.
+        path: PathBuf,
+        /// The cause.
+        source: io::Error,
+    },
+}
+
+/// The file the state lives in.
+#[derive(Debug, Clone)]
+pub struct StateFile {
+    path: PathBuf,
+}
+
+impl StateFile {
+    /// The state file at `path`.
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    /// The state file in the app's folder under `%APPDATA%`.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::NoAppData`] if `%APPDATA%` is not set.
+    pub fn in_app_data() -> Result<Self, StateError> {
+        let app_data = std::env::var_os("APPDATA").ok_or(StateError::NoAppData)?;
+        Ok(Self::new(
+            PathBuf::from(app_data).join(APP_DIR).join(FILE_NAME),
+        ))
+    }
+
+    /// Where the file is.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Reads the state; a file that does not exist yet is an empty state.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::Read`] or [`StateError::Parse`] if the file exists and cannot be read.
+    pub fn load(&self) -> Result<State, StateError> {
+        let text = match fs::read(&self.path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(State::default()),
+            Err(source) => {
+                return Err(StateError::Read {
+                    path: self.path.clone(),
+                    source,
+                });
+            }
+        };
+        // A file that does not parse is an error, never an empty state: starting over
+        // would drop the user's own bio that the file holds.
+        serde_json::from_slice(&text).map_err(|source| StateError::Parse {
+            path: self.path.clone(),
+            source,
+        })
+    }
+
+    /// Writes the state, creating the folder if needed.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::Write`] if the folder or the file cannot be written.
+    pub fn save(&self, state: &State) -> Result<(), StateError> {
+        let write_error = |source| StateError::Write {
+            path: self.path.clone(),
+            source,
+        };
+        let text = serde_json::to_vec_pretty(state).map_err(|e| write_error(e.into()))?;
+        if let Some(dir) = self.path.parent() {
+            fs::create_dir_all(dir).map_err(write_error)?;
+        }
+        // Written aside, flushed to disk, then renamed over the old file: a crash or power
+        // loss must not leave a torn or empty file where the user's own bio was.
+        let staged = self.path.with_extension("tmp");
+        let mut file = fs::File::create(&staged).map_err(write_error)?;
+        file.write_all(&text).map_err(write_error)?;
+        file.sync_all().map_err(write_error)?;
+        drop(file);
+        fs::rename(&staged, &self.path).map_err(write_error)
+    }
+}
+
+//region Unit Tests
+#[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "tests fail loudly on a bad fixture"
+)]
+mod tests {
+    use super::*;
+    use crate::telegram::CustomEmojiId;
+
+    /// A state file in a fresh folder of its own under the system temp dir.
+    fn scratch(name: &str) -> StateFile {
+        let dir = std::env::temp_dir()
+            .join("now-playing-tests")
+            .join(format!("{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        StateFile::new(dir.join("nested").join(FILE_NAME))
+    }
+
+    fn sample() -> State {
+        State {
+            bot: Some(UserId(7)),
+            owner: Some(Owner {
+                id: UserId(42),
+                name: "Ada (@ada)".to_owned(),
+            }),
+            business: Some(BusinessLink {
+                connection_id: "conn".to_owned(),
+                can_edit_bio: true,
+                is_enabled: true,
+            }),
+            update_offset: Some(101),
+            original_bio: Some(OriginalBio { bio: None }),
+            original_emoji_status: Some(OriginalEmojiStatus {
+                status: Some(EmojiStatus {
+                    custom_emoji_id: CustomEmojiId::parse("123").unwrap(),
+                    expires_at: Some(1_700_000_000),
+                }),
+            }),
+        }
+    }
+
+    #[test]
+    fn another_bot_drops_what_belonged_to_the_old_one() {
+        let mut state = sample();
+        assert!(state.use_bot(UserId(8)));
+        assert_eq!(state.bot, Some(UserId(8)));
+        assert_eq!(
+            (state.owner.as_ref(), state.business.as_ref()),
+            (None, None)
+        );
+        assert_eq!(state.update_offset, None);
+        let kept = sample();
+        assert_eq!(state.original_bio, kept.original_bio);
+        assert_eq!(state.original_emoji_status, kept.original_emoji_status);
+    }
+
+    #[test]
+    fn same_bot_keeps_everything() {
+        let mut state = sample();
+        assert!(!state.use_bot(UserId(7)));
+        assert_eq!(state, sample());
+    }
+
+    #[test]
+    fn first_bot_on_an_empty_state_drops_nothing() {
+        let mut state = State::default();
+        assert!(!state.use_bot(UserId(7)));
+        assert_eq!(state.bot, Some(UserId(7)));
+    }
+
+    #[test]
+    fn missing_file_is_an_empty_state() {
+        assert_eq!(scratch("missing").load().unwrap(), State::default());
+    }
+
+    #[test]
+    fn saved_state_loads_back_unchanged() {
+        let file = scratch("roundtrip");
+        file.save(&sample()).unwrap();
+        assert_eq!(file.load().unwrap(), sample());
+        assert!(!file.path().with_extension("tmp").exists());
+    }
+
+    #[test]
+    fn saving_again_replaces_the_file() {
+        let file = scratch("replace");
+        file.save(&sample()).unwrap();
+        file.save(&State::default()).unwrap();
+        assert_eq!(file.load().unwrap(), State::default());
+    }
+
+    #[test]
+    fn corrupt_file_is_an_error_not_an_empty_state() {
+        let file = scratch("corrupt");
+        fs::create_dir_all(file.path().parent().unwrap()).unwrap();
+        fs::write(file.path(), b"{\"owner\": ").unwrap();
+        assert!(matches!(file.load(), Err(StateError::Parse { .. })));
+    }
+
+    #[test]
+    fn fields_missing_from_the_file_default() {
+        let file = scratch("partial");
+        fs::create_dir_all(file.path().parent().unwrap()).unwrap();
+        fs::write(file.path(), br#"{"update_offset": 7}"#).unwrap();
+        let state = file.load().unwrap();
+        assert_eq!(state.update_offset, Some(7));
+        assert_eq!(state.owner, None);
+    }
+}
+//endregion

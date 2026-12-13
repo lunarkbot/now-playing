@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capabilities granted to the Now Playing windows.",
+  "description": "Capabilities granted to the Now Playing Status windows.",
   "windows": ["main"],
   "permissions": ["core:default"]
 }
