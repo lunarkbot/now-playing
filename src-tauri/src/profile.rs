@@ -803,6 +803,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn no_status_of_the_users_own_is_put_back_as_an_empty_one() {
+        let api = fake_api::serve(&[("setUserEmojiStatus", OK)]);
+        let file = writable("status-none");
+        let mut state = State {
+            original_emoji_status: Some(OriginalEmojiStatus { status: None }),
+            ..status_written()
+        };
+        assert!(
+            restore_emoji_status(&api.bot, &file, &mut state)
+                .await
+                .unwrap()
+        );
+        let calls = api.calls();
+        assert!(
+            calls[0].1.contains(r#""emoji_status_custom_emoji_id":"""#),
+            "{}",
+            calls[0].1
+        );
+    }
+
+    #[tokio::test]
     async fn refused_emoji_status_keeps_the_one_written_before() {
         let api = fake_api::serve(&[("setUserEmojiStatus", REFUSED)]);
         let file = writable("status-refused-later");

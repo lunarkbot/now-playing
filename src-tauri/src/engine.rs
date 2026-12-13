@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use tauri::async_runtime;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 
 use crate::listening::{
@@ -206,6 +206,7 @@ async fn run(
         updates_sender,
         Arc::clone(&core.poll_problem),
         retry_requests.clone(),
+        Arc::clone(&core.wake_poller),
     ));
     let mut tick = tokio::time::interval(POLL_INTERVAL);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -243,6 +244,8 @@ async fn run(
                 PowerEvent::Resumed => {
                     core.asleep_since = None;
                     core.pacer.reset();
+                    // The long poll from before the sleep failed or hangs on a dead connection.
+                    core.wake_poller.notify_one();
                     core.follow_playback().await;
                 }
             },
@@ -265,8 +268,8 @@ async fn run(
                 core.follow_playback().await;
             }
             Some((batch, applied)) = updates.recv() => {
-                core.apply_updates(batch);
-                let _ = applied.send(());
+                let saved = core.apply_updates(batch);
+                let _ = applied.send(saved);
             }
             _ = tick.tick() => core.follow_playback().await,
         }
@@ -305,8 +308,12 @@ struct Core {
     written: Written,
     /// Why the last profile write or restore failed.
     write_problem: Option<Problem>,
+    /// Why the last look for hand edits failed; it stands until a look goes through.
+    check_problem: Option<Problem>,
     /// Why the last `getUpdates` failed; set by the poller.
     poll_problem: Arc<Mutex<Option<Problem>>>,
+    /// Cuts the poller's wait short, so a failure it reported is looked at again at once.
+    wake_poller: Arc<Notify>,
 }
 
 impl Core {
@@ -340,7 +347,9 @@ impl Core {
             pacer: Pacer::default(),
             written: Written::default(),
             write_problem: None,
+            check_problem: None,
             poll_problem: Arc::new(Mutex::new(None)),
+            wake_poller: Arc::new(Notify::new()),
         })
     }
 
@@ -381,7 +390,7 @@ impl Core {
         let link = profile::check_bio_link(&self.state)
             .err()
             .map(|error| Problem::of_profile(&error));
-        [self.write_problem, polled, link]
+        [self.write_problem, self.check_problem, polled, link]
             .into_iter()
             .flatten()
             .min()
@@ -471,17 +480,39 @@ impl Core {
     /// before the next track. A change reads it itself, and a pause is followed by a restore
     /// that does.
     async fn look_for_hand_edits(&mut self, now: Instant) {
-        let due =
-            self.settings.edit_check.interval().is_some_and(|interval| {
-                now.saturating_duration_since(self.edit_checked) >= interval
-            });
-        if self.paused || self.asleep() || !due || !self.pacer.ready(now) {
+        let Some(interval) = self.settings.edit_check.interval() else {
+            self.check_problem = None;
+            return;
+        };
+        if self.paused || self.asleep() {
+            self.check_problem = None;
+            return;
+        }
+        // A failed look is due again as soon as the pacer allows, or at once on Try again.
+        let due = self.check_problem.is_some()
+            || now.saturating_duration_since(self.edit_checked) >= interval;
+        if !due || !self.pacer.ready(now) {
             return;
         }
         // A read that went through leaves the pace of writes alone; a failed one waits as a
-        // failed write would, a rate limit included.
+        // failed write would, a rate limit included. Its problem is kept apart from a write's,
+        // which is cleared on every tick with nothing to write.
         if let Err(error) = self.leave_hand_edits().await {
-            self.settle(Err(error));
+            eprintln!("could not look for hand edits: {error}");
+            self.check_problem = Some(Problem::of_profile(&error));
+            self.pacer.failed(Instant::now(), &error);
+        }
+    }
+
+    /// Telegram answered: a `getUpdates` failure the poller waits out is looked at again now.
+    fn telegram_answered(&self) {
+        let polled = self
+            .poll_problem
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some();
+        if polled {
+            self.wake_poller.notify_one();
         }
     }
 
@@ -489,7 +520,10 @@ impl Core {
     fn settle(&mut self, result: Result<(), ProfileError>) {
         self.write_problem = result.as_ref().err().map(Problem::of_profile);
         match result {
-            Ok(()) => self.pacer.written(Instant::now()),
+            Ok(()) => {
+                self.pacer.written(Instant::now());
+                self.telegram_answered();
+            }
             Err(error) => {
                 eprintln!("could not update the profile: {error}");
                 self.pacer.failed(Instant::now(), &error);
@@ -497,20 +531,23 @@ impl Core {
         }
     }
 
-    fn apply_updates(&mut self, batch: Vec<Update>) {
+    /// Applies a batch of updates and saves the state. Returns whether it was saved.
+    fn apply_updates(&mut self, batch: Vec<Update>) -> bool {
         let mut link_changed = false;
         for update in batch {
             if let Some(Event::BusinessLinkChanged(_)) = updates::apply(&mut self.state, update) {
                 link_changed = true;
             }
         }
-        if let Err(error) = self.file.save(&self.state) {
+        let saved = self.file.save(&self.state);
+        if let Err(error) = &saved {
             eprintln!("{error}");
         }
         if link_changed {
             self.pacer.reset();
             self.write_problem = None;
         }
+        saved.is_ok()
     }
 
     async fn restore(&mut self) {
@@ -530,6 +567,7 @@ impl Core {
     /// broadcasting until they resume it. Returns whether it did.
     async fn leave_hand_edits(&mut self) -> Result<bool, ProfileError> {
         if !self.settings.leave_manual_edits {
+            self.check_problem = None;
             return Ok(false);
         }
         // A Business link that cannot write the bio fails the change on its own: reading the
@@ -537,6 +575,8 @@ impl Core {
         let bio = profile::check_bio_link(&self.state).is_ok();
         self.edit_checked = Instant::now();
         let edits = profile::edits_by_hand(&self.bot, &self.state, bio, unix_now()).await?;
+        self.check_problem = None;
+        self.telegram_answered();
         if !edits.any() {
             return Ok(false);
         }
@@ -608,8 +648,9 @@ fn random() -> u64 {
     RandomState::new().hash_one(())
 }
 
-/// A batch of updates, and the sender to answer once the engine has applied and saved it.
-type Batch = (Vec<Update>, oneshot::Sender<()>);
+/// A batch of updates, and the sender to answer once the engine has applied it: whether the
+/// state with it was saved.
+type Batch = (Vec<Update>, oneshot::Sender<bool>);
 
 /// Long-polls the bot and hands each batch of updates to the engine, until the engine stops.
 async fn poll_updates(
@@ -618,6 +659,7 @@ async fn poll_updates(
     updates: mpsc::Sender<Batch>,
     problem: Arc<Mutex<Option<Problem>>>,
     mut retries: watch::Receiver<u64>,
+    wake: Arc<Notify>,
 ) {
     // After a failure or a retry, a call that returns at once tells whether Telegram is back;
     // a long poll would keep the error up for its whole wait.
@@ -636,6 +678,10 @@ async fn poll_updates(
                 recovering = true;
                 continue;
             }
+            () = wake.notified() => {
+                recovering = true;
+                continue;
+            }
         };
         recovering = polled.is_err();
         *problem.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -648,16 +694,29 @@ async fn poll_updates(
                 // The next call confirms the batch to Telegram, which then drops it: wait until
                 // the engine has saved it, or a stop in between would lose it for good.
                 let (applied, saved) = oneshot::channel();
-                if updates.send((batch, applied)).await.is_err() || saved.await.is_err() {
+                if updates.send((batch, applied)).await.is_err() {
                     return;
                 }
-                offset = Some(next);
+                match saved.await {
+                    Ok(true) => offset = Some(next),
+                    // Unconfirmed, the batch comes again with the next call.
+                    Ok(false) => {
+                        *problem.lock().unwrap_or_else(PoisonError::into_inner) =
+                            Some(Problem::Internal);
+                        tokio::select! {
+                            () = tokio::time::sleep(UPDATES_RETRY) => {}
+                            Ok(()) = retries.changed() => {}
+                        }
+                    }
+                    Err(_) => return,
+                }
             }
             Err(error) => {
                 eprintln!("{error}");
                 tokio::select! {
                     () = tokio::time::sleep(retry_delay(UPDATES_RETRY, &error)) => {}
                     Ok(()) = retries.changed() => {}
+                    () = wake.notified() => {}
                 }
             }
         }

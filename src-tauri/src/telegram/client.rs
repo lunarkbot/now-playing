@@ -162,14 +162,14 @@ impl Bot {
         #[derive(Serialize)]
         struct Params<'a> {
             user_id: UserId,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            emoji_status_custom_emoji_id: Option<&'a str>,
+            emoji_status_custom_emoji_id: &'a str,
             #[serde(skip_serializing_if = "Option::is_none")]
             emoji_status_expiration_date: Option<i64>,
         }
         let params = Params {
             user_id: user,
-            emoji_status_custom_emoji_id: status.map(|s| s.custom_emoji_id.as_str()),
+            // Telegram takes an empty id, not a missing one, as clearing the status.
+            emoji_status_custom_emoji_id: status.map_or("", |s| s.custom_emoji_id.as_str()),
             emoji_status_expiration_date: status.and_then(|s| s.expires_at),
         };
         self.call::<_, bool>("setUserEmojiStatus", &params, REQUEST_TIMEOUT)
