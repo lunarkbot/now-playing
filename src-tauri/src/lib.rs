@@ -11,6 +11,8 @@ pub mod flyout;
 pub mod listening;
 pub mod media;
 #[cfg(windows)]
+pub mod players;
+#[cfg(windows)]
 pub mod power;
 pub mod problem;
 pub mod profile;
@@ -60,6 +62,7 @@ pub fn run() {
                 eprintln!("the bio will not be restored before sleep: {error}");
             }
             commands::settings::announce_changes(app.handle(), &settings);
+            players::discover(settings.clone());
             let engine = engine::Engine::start(settings.clone(), power);
             let snapshot = engine.snapshot();
             // Before the windows: a page's first command may need them.

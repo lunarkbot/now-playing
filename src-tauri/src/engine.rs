@@ -9,16 +9,15 @@ use tauri::async_runtime;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 
-use crate::apps;
 use crate::listening::{
     Change, Listening, Pacer, Status, Written, next_change, retry_delay, status,
 };
 use crate::media::smtc::{MediaError, Smtc};
-use crate::media::{AllowList, MediaSession, current, is_browser, now_playing};
+use crate::media::{MediaSession, current, is_listenable, now_playing};
 use crate::power::PowerEvent;
 use crate::problem::Problem;
 use crate::profile::{self, ProfileError};
-use crate::settings::{KnownPlayer, Settings, SettingsStore};
+use crate::settings::{Settings, SettingsStore};
 use crate::snapshot::{Broadcast, Condition, Snapshot};
 use crate::state::{State, StateError, StateFile};
 use crate::telegram::{Bot, TelegramError, Update};
@@ -85,8 +84,7 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Starts the engine on Tauri's async runtime, following the user's settings in `store`
-    /// and adding the players it sees to them.
+    /// Starts the engine on Tauri's async runtime, following the user's settings in `store`.
     #[must_use]
     pub fn start(store: SettingsStore, power: mpsc::UnboundedReceiver<PowerEvent>) -> Self {
         let (stops, stop_requests) = mpsc::channel(1);
@@ -171,7 +169,7 @@ async fn run(
 ) {
     let mut settings = store.subscribe();
     let mut core = loop {
-        match Core::open(pause_control.clone(), store.clone()).await {
+        match Core::open(pause_control.clone()).await {
             Ok(core) => break core,
             Err(error) => {
                 eprintln!("Now Playing Status is idle: {error}");
@@ -280,8 +278,6 @@ struct Core {
     file: StateFile,
     state: State,
     smtc: Smtc,
-    /// Where the players seen are added.
-    store: SettingsStore,
     /// The allowed players' sessions, as last read.
     sessions: Vec<MediaSession>,
     listening: Listening,
@@ -303,10 +299,7 @@ struct Core {
 }
 
 impl Core {
-    async fn open(
-        pause_control: watch::Sender<bool>,
-        store: SettingsStore,
-    ) -> Result<Self, StartError> {
+    async fn open(pause_control: watch::Sender<bool>) -> Result<Self, StartError> {
         let token = BotToken::load()?.ok_or(StartError::NoToken)?;
         let file = StateFile::in_app_data()?;
         let mut state = file.load()?;
@@ -324,7 +317,6 @@ impl Core {
             file,
             state,
             smtc: Smtc::connect().await?,
-            store,
             sessions: Vec::new(),
             listening: Listening::default(),
             paused: false,
@@ -390,8 +382,16 @@ impl Core {
 
     async fn follow_playback(&mut self) {
         let now = Instant::now();
-        self.add_new_players();
-        match self.smtc.sessions(&self.settings.allow_list()).await {
+        let allowed = self.settings.allow_list();
+        // A player just disallowed, or a session Music only now refuses, ends the session at
+        // once: the grace between tracks must not keep its track in the bio.
+        if let Some(session) = self.listening.session()
+            && (!allowed.permits(&session.app_id)
+                || !is_listenable(session.kind, self.settings.music_only))
+        {
+            self.listening.end();
+        }
+        match self.smtc.sessions(&allowed).await {
             Ok(sessions) => {
                 self.listening
                     .observe(now, now_playing(&sessions, self.settings.music_only));
@@ -507,34 +507,6 @@ impl Core {
             Change::Restore => profile::restore(&self.bot, &self.file, &mut self.state)
                 .await
                 .map(|_| false),
-        }
-    }
-
-    /// Adds to the settings the players with a session they do not know yet, browsers left
-    /// out: the Sources tab lists every player seen. Spotify is allowed as it is added.
-    fn add_new_players(&self) {
-        let app_ids = match self.smtc.app_ids() {
-            Ok(app_ids) => app_ids,
-            Err(error) => {
-                eprintln!("{error}");
-                return;
-            }
-        };
-        let first_allowed = AllowList::default();
-        let found: Vec<KnownPlayer> = app_ids
-            .into_iter()
-            .filter(|app_id| !is_browser(app_id) && !self.settings.knows(app_id))
-            .map(|app_id| KnownPlayer {
-                name: apps::display_name(&app_id),
-                allowed: first_allowed.permits(&app_id),
-                app_id,
-            })
-            .collect();
-        if found.is_empty() {
-            return;
-        }
-        if let Err(error) = self.store.add_players(found) {
-            eprintln!("could not list the new players: {error}");
         }
     }
 

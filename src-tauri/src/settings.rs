@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::sync::watch;
 
-use crate::media::AllowList;
+use crate::media::{AllowList, is_browser};
 use crate::state::{StateError, app_data_dir, load_json, save_json};
 
 const FILE_NAME: &str = "settings.json";
@@ -176,9 +176,20 @@ impl Settings {
         }
     }
 
-    /// Settings read from the file, made to pass [`Settings::checked`]: an edit by hand that
-    /// does not would otherwise make every later save fail.
-    fn loaded(self) -> Self {
+    /// Settings read from the file, made to pass [`Settings::checked`] (an edit by hand that
+    /// does not would otherwise make every later save fail) and with the players listed once
+    /// each, without the browsers a newer build knows.
+    fn loaded(mut self) -> Self {
+        let mut players: Vec<KnownPlayer> = Vec::new();
+        for player in self.players {
+            let listed = players
+                .iter()
+                .any(|kept| kept.app_id.eq_ignore_ascii_case(&player.app_id));
+            if !listed && !player.app_id.trim().is_empty() && !is_browser(&player.app_id) {
+                players.push(player);
+            }
+        }
+        self.players = players;
         match self.clone().checked() {
             Ok(settings) => settings,
             Err(error) => {
@@ -478,6 +489,42 @@ mod tests {
                 ..Settings::default()
             }
         );
+    }
+
+    #[test]
+    fn loaded_players_lose_browsers_blanks_and_repeats() {
+        let edited = Settings {
+            players: vec![
+                KnownPlayer {
+                    app_id: "Spotify.exe".to_owned(),
+                    name: "Spotify".to_owned(),
+                    allowed: true,
+                },
+                KnownPlayer {
+                    app_id: "Chrome.UserData.ABC".to_owned(),
+                    name: "Chrome".to_owned(),
+                    allowed: false,
+                },
+                KnownPlayer {
+                    app_id: "spotify.EXE".to_owned(),
+                    name: "Spotify again".to_owned(),
+                    allowed: false,
+                },
+                KnownPlayer {
+                    app_id: " ".to_owned(),
+                    name: String::new(),
+                    allowed: false,
+                },
+            ],
+            ..Settings::default()
+        };
+        let players: Vec<String> = edited
+            .loaded()
+            .players
+            .into_iter()
+            .map(|player| player.name)
+            .collect();
+        assert_eq!(players, ["Spotify"]);
     }
 
     #[test]

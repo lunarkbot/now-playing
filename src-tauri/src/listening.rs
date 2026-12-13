@@ -77,6 +77,11 @@ impl Listening {
         }
     }
 
+    /// Ends the session now, without the grace given to a gap between tracks.
+    pub fn end(&mut self) {
+        self.current = None;
+    }
+
     /// The player's session as last seen playing; `None` between sessions.
     #[must_use]
     pub fn session(&self) -> Option<&MediaSession> {
@@ -275,6 +280,15 @@ mod tests {
         listening.observe(start, Some(&playing("One")));
         listening.observe(start + Duration::from_secs(1), None);
         listening.observe(start + END_GRACE, None);
+        assert_eq!(listening.track(), None);
+    }
+
+    #[test]
+    fn ended_session_is_over_at_once() {
+        let start = Instant::now();
+        let mut listening = Listening::default();
+        listening.observe(start, Some(&playing("One")));
+        listening.end();
         assert_eq!(listening.track(), None);
     }
 

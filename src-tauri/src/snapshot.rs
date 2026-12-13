@@ -50,8 +50,8 @@ pub struct Player {
     pub state: PlayerState,
 }
 
-/// What a player is doing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// What a player is doing, liveliest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PlayerState {
     /// Playing.
@@ -139,14 +139,17 @@ impl Snapshot {
                 .filter(|player| player.allowed)
                 .map(|player| Player {
                     name: player.name.clone(),
+                    // A player may have several sessions: the liveliest one tells.
                     state: sessions
                         .iter()
-                        .find(|session| session.app_id.eq_ignore_ascii_case(&player.app_id))
-                        .map_or(PlayerState::Idle, |session| match session.status {
+                        .filter(|session| session.app_id.eq_ignore_ascii_case(&player.app_id))
+                        .map(|session| match session.status {
                             PlaybackStatus::Playing => PlayerState::Playing,
                             PlaybackStatus::Paused => PlayerState::Paused,
                             _ => PlayerState::Idle,
-                        }),
+                        })
+                        .min()
+                        .unwrap_or(PlayerState::Idle),
                 })
                 .collect(),
         }
@@ -291,6 +294,18 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_player_with_several_sessions_shows_its_liveliest() {
+        let sessions = [
+            session("vlc.exe", PlaybackStatus::Stopped, "Old"),
+            session("vlc.exe", PlaybackStatus::Paused, "Other"),
+            session("vlc.exe", PlaybackStatus::Playing, "Song"),
+        ];
+        let players = [known("vlc.exe", "VLC", true)];
+        let snapshot = Snapshot::new(condition(Status::Idle), &players, &sessions, None, None);
+        assert_eq!(snapshot.players[0].state, PlayerState::Playing);
     }
 
     #[test]

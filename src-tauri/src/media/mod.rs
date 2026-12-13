@@ -103,8 +103,8 @@ impl AllowList {
     }
 }
 
-/// The session to broadcast: the first playing one with a title that is not a video or
-/// images.
+/// The session to broadcast: the first playing one with a title whose kind passes
+/// [`is_listenable`].
 #[must_use]
 pub fn now_playing(sessions: &[MediaSession], music_only: bool) -> Option<&MediaSession> {
     sessions.iter().find(|s| {
@@ -114,8 +114,8 @@ pub fn now_playing(sessions: &[MediaSession], music_only: bool) -> Option<&Media
     })
 }
 
-/// The session to show: the one now playing, else one paused, if it has a title and is not a
-/// video or images.
+/// The session to show: the one now playing, else one paused, if it has a title and its kind
+/// passes [`is_listenable`].
 #[must_use]
 pub fn current(sessions: &[MediaSession], music_only: bool) -> Option<&MediaSession> {
     let shown = |status: PlaybackStatus| {
@@ -130,7 +130,8 @@ pub fn current(sessions: &[MediaSession], music_only: bool) -> Option<&MediaSess
 
 /// Without `music_only`, only a kind the player states rules a session out: many players
 /// report none. With it, only music passes, and a player that reports no kind never does.
-fn is_listenable(kind: MediaKind, music_only: bool) -> bool {
+#[must_use]
+pub fn is_listenable(kind: MediaKind, music_only: bool) -> bool {
     if music_only {
         kind == MediaKind::Music
     } else {
@@ -142,7 +143,7 @@ fn is_listenable(kind: MediaKind, music_only: bool) -> bool {
 /// sometimes followed by `.` and a suffix for the install, so a match is the name alone or
 /// the name and a suffix. A browser is never listed among the players: its one id covers
 /// every tab, not just the music.
-const BROWSER_IDS: [&str; 20] = [
+const BROWSER_IDS: [&str; 24] = [
     "chrome",
     "chromebeta",
     "chromedev",
@@ -157,6 +158,10 @@ const BROWSER_IDS: [&str; 20] = [
     "vivaldi",
     "opera",
     "opera gx",
+    "operastable",
+    "operabeta",
+    "operadeveloper",
+    "operagxstable",
     "yandex",
     "yandexbrowser",
     "thorium",
@@ -345,6 +350,8 @@ mod tests {
             "Opera",
             "opera.exe",
             "Opera GX",
+            "OperaStable",
+            "OperaGXStable",
             "Vivaldi",
             "Brave",
             "Yandex",
