@@ -187,7 +187,7 @@ async fn run(
                         }
                         // Nothing of the app's is in the profile to put back: let it sleep.
                         Some(event) = power.recv() => {
-                            if let PowerEvent::Suspending(ready) = event {
+                            if let PowerEvent::Suspending { ready, .. } = event {
                                 let _ = ready.send(());
                             }
                         }
@@ -228,11 +228,15 @@ async fn run(
                 return;
             }
             Some(event) = power.recv() => match event {
-                PowerEvent::Suspending(ready) => {
+                PowerEvent::Suspending { ready, deadline } => {
                     core.settings = settings.borrow_and_update().clone();
-                    if core.settings.restore_on_quit_or_sleep {
+                    // Read past its deadline, the event comes from a sleep already over.
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if !left.is_zero() && core.settings.restore_on_quit_or_sleep {
                         core.asleep_since = Some(Instant::now());
-                        core.restore().await;
+                        // Cut off when Windows stops waiting, or the loop would hang on a dead
+                        // network past the wake; a restore cut short is made after the wake.
+                        let _ = tokio::time::timeout(left, core.restore()).await;
                     }
                     let _ = ready.send(());
                 }
@@ -333,12 +337,9 @@ impl Core {
 
     fn snapshot(&self) -> Snapshot {
         let problem = self.problem();
-        let status = status(
-            self.listening.track().is_some(),
-            self.paused,
-            problem.is_some(),
-        );
         let wanted = self.wanted_bio();
+        // Broadcasting while the bio carries a track: not while asleep, though a track plays.
+        let status = status(wanted.is_some(), self.paused, problem.is_some());
         let broadcast = match (status, self.listening.session(), wanted.as_deref()) {
             (Status::Broadcasting, Some(session), Some(bio)) => Some(Broadcast { session, bio }),
             _ => None,
@@ -453,6 +454,9 @@ impl Core {
         if !self.saved() {
             return;
         }
+        // Before the call, so a restore cut short leaves no stale text: once the user's bio is
+        // back, the same track must be written again when it plays.
+        self.written = Written::default();
         if let Err(error) = self.apply(&Change::Restore).await {
             eprintln!("could not restore the profile: {error}");
         }

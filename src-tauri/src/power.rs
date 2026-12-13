@@ -3,7 +3,7 @@
 use std::ffi::c_void;
 use std::sync::OnceLock;
 use std::sync::mpsc as std_mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE};
@@ -21,8 +21,14 @@ const SUSPEND_BUDGET: Duration = Duration::from_millis(1800);
 /// A change of the PC's power state.
 #[derive(Debug)]
 pub enum PowerEvent {
-    /// The PC is about to sleep: answer on the sender once ready, within [`SUSPEND_BUDGET`].
-    Suspending(std_mpsc::Sender<()>),
+    /// The PC is about to sleep: answer on `ready` by `deadline`, when Windows stops
+    /// waiting. Read after it, the PC has already slept.
+    Suspending {
+        /// Answered once the app is ready to sleep.
+        ready: std_mpsc::Sender<()>,
+        /// When the PC sleeps whether or not the app has answered.
+        deadline: Instant,
+    },
     /// The PC woke up.
     Resumed,
 }
@@ -88,7 +94,12 @@ extern "system" fn on_power_change(
     match kind {
         PBT_APMSUSPEND => {
             let (ready, done) = std_mpsc::channel();
-            if events.send(PowerEvent::Suspending(ready)).is_ok() {
+            let now = Instant::now();
+            let deadline = now.checked_add(SUSPEND_BUDGET).unwrap_or(now);
+            if events
+                .send(PowerEvent::Suspending { ready, deadline })
+                .is_ok()
+            {
                 let _ = done.recv_timeout(SUSPEND_BUDGET);
             }
         }
