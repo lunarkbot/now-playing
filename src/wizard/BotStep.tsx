@@ -17,17 +17,28 @@ import { WizardPage } from './WizardPage.tsx';
 /** How long typing has to pause before the token is checked with Telegram. */
 const CHECK_AFTER_MS = 400;
 
+/** How long a check that failed for a passing reason waits before it is made again. */
+const RETRY_AFTER_MS = 10_000;
+
 const FAILURES: Record<TokenCheckError, string> = {
     notAToken: 'Not a bot token',
     rejected: "Telegram doesn't know this token",
     offline: "Telegram can't be reached",
-    refused: 'Telegram refused the check. Try again in a minute.',
+    refused: 'Telegram refused the check. Trying again shortly.',
     internal: 'Something went wrong',
 };
 
 /** What the step knows of the token: none typed, being checked, or checked. */
 type Check =
     { readonly kind: 'empty' } | { readonly kind: 'checking' } | TokenCheck;
+
+/** Whether `check` failed for a reason that may pass on its own. */
+function passing(check: Check | null): boolean {
+    return (
+        check?.kind === 'failed' &&
+        (check.error === 'offline' || check.error === 'refused')
+    );
+}
 
 /** Step 1: the bot token, checked with Telegram as it is typed and stored on "Continue". */
 export function BotStep({ onDone }: { onDone: () => void }) {
@@ -40,6 +51,9 @@ export function BotStep({ onDone }: { onDone: () => void }) {
     // The bot of the token stored earlier, standing while nothing new is typed.
     const [stored, setStored] = useState<TokenCheck | null>(null);
     const [saving, setSaving] = useState(false);
+    // Bumped to check again after a failure that may pass, such as no network.
+    const [storedRetries, setStoredRetries] = useState(0);
+    const [tokenRetries, setTokenRetries] = useState(0);
 
     useEffect(() => {
         let current = true;
@@ -51,7 +65,7 @@ export function BotStep({ onDone }: { onDone: () => void }) {
         return () => {
             current = false;
         };
-    }, []);
+    }, [storedRetries]);
 
     useEffect(() => {
         if (token.trim() === '') {
@@ -70,7 +84,7 @@ export function BotStep({ onDone }: { onDone: () => void }) {
             current = false;
             clearTimeout(timer);
         };
-    }, [token]);
+    }, [token, tokenRetries]);
 
     const check: Check =
         token.trim() === ''
@@ -79,8 +93,25 @@ export function BotStep({ onDone }: { onDone: () => void }) {
               ? answer.check
               : { kind: 'checking' };
 
-    const shown = check.kind === 'empty' ? stored : check;
+    const typed = check.kind !== 'empty';
+    const shown = typed ? check : stored;
     const found = shown?.kind === 'found';
+
+    useEffect(() => {
+        if (!passing(shown)) {
+            return;
+        }
+        const timer = setTimeout(() => {
+            if (typed) {
+                setTokenRetries((count) => count + 1);
+            } else {
+                setStoredRetries((count) => count + 1);
+            }
+        }, RETRY_AFTER_MS);
+        return () => {
+            clearTimeout(timer);
+        };
+    }, [shown, typed]);
 
     const onContinue = () => {
         if (check.kind === 'empty') {
@@ -130,6 +161,7 @@ export function BotStep({ onDone }: { onDone: () => void }) {
                         autoComplete="off"
                         spellCheck={false}
                         value={token}
+                        disabled={saving}
                         placeholder={
                             stored?.kind === 'found'
                                 ? 'Saved. Paste another token to replace it.'
@@ -139,7 +171,7 @@ export function BotStep({ onDone }: { onDone: () => void }) {
                             setToken(event.target.value);
                         }}
                         className={cn(
-                            'h-9 min-w-0 rounded-md border bg-card px-3 font-mono text-xs text-foreground outline-none placeholder:font-sans placeholder:text-[13px] placeholder:text-muted-foreground',
+                            'h-9 min-w-0 rounded-md border bg-card px-3 font-mono disabled:opacity-45 text-xs text-foreground outline-none placeholder:font-sans placeholder:text-[13px] placeholder:text-muted-foreground',
                             check.kind === 'found'
                                 ? 'border-primary-line'
                                 : check.kind === 'failed'
