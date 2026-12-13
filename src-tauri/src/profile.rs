@@ -356,13 +356,14 @@ async fn restore_bio(bot: &Bot, file: &StateFile, state: &mut State) -> Result<b
 }
 
 /// Puts back the user's own emoji status, if the app replaced it, and forgets the saved copy.
-/// Returns whether there was one to put back.
+/// Returns whether it put one back: not when there was none, nor when Telegram denied the bot
+/// the emoji status. Then the copy is dropped, since no attempt could succeed, and the app's
+/// own status expires by itself.
 ///
 /// # Errors
 ///
-/// A [`ProfileError`] if the Bot API call fails or the state cannot be saved. The copy stays
-/// for the next attempt, unless Telegram denied the bot the emoji status: then no attempt
-/// can succeed, and the app's own status expires by itself.
+/// A [`ProfileError`] if the Bot API call fails otherwise or the state cannot be saved; the
+/// copy then stays for the next attempt.
 pub async fn restore_emoji_status(
     bot: &Bot,
     file: &StateFile,
@@ -379,11 +380,13 @@ pub async fn restore_emoji_status(
     if let Err(error) = &restored
         && is_denial(error)
     {
-        let _ = commit(file, state, |s| {
+        commit(file, state, |s| {
             s.original_emoji_status = None;
             s.written_emoji_status = None;
-        });
-    } else if refused(&restored) {
+        })?;
+        return Ok(false);
+    }
+    if refused(&restored) {
         let _ = commit(file, state, |s| s.written_emoji_status = previous);
     }
     restored?;
@@ -819,11 +822,8 @@ mod tests {
         let api = fake_api::serve(&[("setUserEmojiStatus", REFUSED)]);
         let file = writable("status-denied");
         let mut state = status_written();
-        assert!(
-            restore_emoji_status(&api.bot, &file, &mut state)
-                .await
-                .is_err()
-        );
+        let restored = restore_emoji_status(&api.bot, &file, &mut state).await;
+        assert!(!restored.unwrap(), "nothing was put back");
         assert_eq!(state.original_emoji_status, None);
         assert_eq!(state.written_emoji_status, None);
         assert_eq!(file.load().unwrap().original_emoji_status, None);

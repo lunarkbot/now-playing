@@ -256,7 +256,12 @@ async fn run(
                 core.follow_playback().await;
             }
             Ok(()) = settings.changed() => {
+                let pool = core.settings.emoji_pool();
                 core.settings = settings.borrow_and_update().clone();
+                // Other emoji may be accepted where the last were refused, such as a mistyped id.
+                if core.settings.emoji_pool() != pool {
+                    core.emoji_denied = false;
+                }
                 core.follow_playback().await;
             }
             Some((batch, applied)) = updates.recv() => {

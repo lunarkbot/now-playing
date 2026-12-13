@@ -1,5 +1,5 @@
 import { Info, Plus, Smile, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button.tsx';
 import { SegmentedControl } from '@/components/ui/segmented-control.tsx';
@@ -166,17 +166,23 @@ function EmojiRow({
 function AddEmoji() {
     const [draft, setDraft] = useState('');
     const [refusal, setRefusal] = useState<string | null>(null);
+    // Counts edits and adds: an answer is shown only while nothing came after its add.
+    const latest = useRef(0);
 
     const add = () => {
         const sent = draft;
         if (sent.trim() === '') {
             return;
         }
+        latest.current += 1;
+        const request = latest.current;
         void addEmoji(sent).then((refused) => {
+            if (latest.current !== request) {
+                return;
+            }
             setRefusal(refused === null ? null : sentence(refused));
-            // Typing that went on while the id was out wins over its answer.
             if (refused === null) {
-                setDraft((current) => (current === sent ? '' : current));
+                setDraft('');
             }
         });
     };
@@ -205,6 +211,7 @@ function AddEmoji() {
                 inputMode="numeric"
                 value={draft}
                 onChange={(event) => {
+                    latest.current += 1;
                     setDraft(event.target.value);
                     setRefusal(null);
                 }}
