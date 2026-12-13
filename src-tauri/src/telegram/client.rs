@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Serialize};
 
-use super::types::{ChatFullInfo, EmojiStatus, ReplyMarkup, Update, UserId};
+use super::types::{ChatFullInfo, EmojiStatus, ReplyMarkup, Update, User, UserId};
 use crate::token::BotToken;
 
 const API_ORIGIN: &str = "https://api.telegram.org";
@@ -105,6 +105,17 @@ impl Bot {
             allowed_updates: ALLOWED_UPDATES,
         };
         self.call("getUpdates", &params, timeout + LONG_POLL_GRACE)
+            .await
+    }
+
+    /// The bot itself: what Telegram knows the token as.
+    ///
+    /// # Errors
+    ///
+    /// A [`TelegramError`] if the call fails; a 401 [`TelegramError::Api`] means Telegram
+    /// does not accept the token.
+    pub async fn get_me(&self) -> Result<User, TelegramError> {
+        self.call("getMe", &serde_json::Map::new(), REQUEST_TIMEOUT)
             .await
     }
 
