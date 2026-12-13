@@ -1,12 +1,13 @@
 //! The tray icon: its shape follows the engine's status, its color the taskbar theme.
 
 use std::io::{self, Cursor};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ico::IconDir;
 use tauri::async_runtime;
 use tauri::image::Image;
-use tauri::tray::{TrayIcon, TrayIconBuilder};
+use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Runtime};
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
@@ -48,11 +49,14 @@ pub fn create<R: Runtime>(
     app: &AppHandle<R>,
     mut status: watch::Receiver<Status>,
 ) -> tauri::Result<()> {
-    let mut shown = look(app, *status.borrow());
-    let tray = TrayIconBuilder::with_id(TRAY_ID)
+    let first = look(app, *status.borrow());
+    // Only the app keeps the tray icon: the copy that drops last removes it from the
+    // taskbar, and a copy kept here would outlive the exit and leave a dead icon behind.
+    TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(TOOLTIP)
-        .icon(icon(shown)?)
+        .icon(icon(first)?)
         .build(app)?;
+    let shown = Arc::new(Mutex::new(first));
     let app = app.clone();
     async_runtime::spawn(async move {
         let mut poll = tokio::time::interval(LOOK_POLL);
@@ -64,20 +68,35 @@ pub fn create<R: Runtime>(
                 changed = status.changed(), if following => following = changed.is_ok(),
                 _ = poll.tick() => {}
             }
-            let next = look(&app, *status.borrow());
-            if next != shown {
-                show(&tray, next);
-                shown = next;
+            let current = *status.borrow();
+            let (main, shown) = (app.clone(), Arc::clone(&shown));
+            // The tray icon is not thread-safe, and reading the monitor from here would block
+            // this worker on the main thread: both happen there.
+            if app
+                .run_on_main_thread(move || refresh(&main, current, &shown))
+                .is_err()
+            {
+                return;
             }
         }
     });
     Ok(())
 }
 
-fn show<R: Runtime>(tray: &TrayIcon<R>, look: Look) {
-    let shown = icon(look).and_then(|image| tray.set_icon(Some(image)));
-    if let Err(error) = shown {
-        eprintln!("could not update the tray icon: {error}");
+/// Shows the icon for `status` if it differs from the one `shown`. Main thread only.
+fn refresh<R: Runtime>(app: &AppHandle<R>, status: Status, shown: &Mutex<Look>) {
+    let next = look(app, status);
+    let mut shown = shown.lock().unwrap_or_else(PoisonError::into_inner);
+    if *shown == next {
+        return;
+    }
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    match icon(next).and_then(|image| tray.set_icon(Some(image))) {
+        Ok(()) => *shown = next,
+        // Not recorded as shown, so the next poll tries again.
+        Err(error) => eprintln!("could not update the tray icon: {error}"),
     }
 }
 

@@ -219,6 +219,8 @@ impl Core {
         self.listening.observe(now, now_playing(&sessions));
         let wanted = self.listening.track().map(profile::bio_for_track);
         let Some(change) = next_change(wanted.as_deref(), self.written.text(), self.saved()) else {
+            // Nothing is left to write, so an earlier failure no longer stands.
+            self.write_failing = false;
             return;
         };
         if !self.pacer.ready(now) {
@@ -255,6 +257,7 @@ impl Core {
         }
         if link_changed {
             self.pacer.reset();
+            self.write_failing = false;
         }
     }
 
