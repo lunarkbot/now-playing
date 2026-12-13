@@ -1,11 +1,11 @@
-//! The Bot API client: the four methods the app calls, over HTTPS to `api.telegram.org`.
+//! The Bot API client: the methods the app calls, over HTTPS to `api.telegram.org`.
 
 use std::time::Duration;
 
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Serialize};
 
-use super::types::{ChatFullInfo, EmojiStatus, Update, UserId};
+use super::types::{ChatFullInfo, EmojiStatus, ReplyMarkup, Update, UserId};
 use crate::token::BotToken;
 
 const API_ORIGIN: &str = "https://api.telegram.org";
@@ -173,6 +173,35 @@ impl Bot {
             emoji_status_expiration_date: status.and_then(|s| s.expires_at),
         };
         self.call::<_, bool>("setUserEmojiStatus", &params, REQUEST_TIMEOUT)
+            .await
+            .map(drop)
+    }
+
+    /// Sends a text message to the user in the private chat with the bot, with a keyboard
+    /// shown or taken away.
+    ///
+    /// # Errors
+    ///
+    /// A [`TelegramError`] if the call fails, such as when the user never started the bot or
+    /// blocked it.
+    pub async fn send_message(
+        &self,
+        user: UserId,
+        text: &str,
+        markup: &ReplyMarkup,
+    ) -> Result<(), TelegramError> {
+        #[derive(Serialize)]
+        struct Params<'a> {
+            chat_id: UserId,
+            text: &'a str,
+            reply_markup: &'a ReplyMarkup,
+        }
+        let params = Params {
+            chat_id: user,
+            text,
+            reply_markup: markup,
+        };
+        self.call::<_, serde::de::IgnoredAny>("sendMessage", &params, REQUEST_TIMEOUT)
             .await
             .map(drop)
     }

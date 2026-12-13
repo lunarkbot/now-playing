@@ -8,5 +8,6 @@ pub(crate) use client::fake_api;
 pub use client::{Bot, TelegramError};
 pub use types::{
     BusinessBotRights, BusinessConnection, Chat, ChatFullInfo, ChatKind, CustomEmojiId,
-    EmojiStatus, InvalidCustomEmojiId, Message, Update, User, UserId,
+    EmojiStatus, InvalidCustomEmojiId, KeyboardButton, Message, ReplyMarkup, Update, User, UserId,
+    WebAppData, WebAppInfo,
 };
