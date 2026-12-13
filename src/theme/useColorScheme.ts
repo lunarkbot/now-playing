@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 
 const DARK_QUERY = '(prefers-color-scheme: dark)';
 
@@ -22,7 +22,8 @@ export function useColorScheme(): ColorScheme {
         };
     }, []);
 
-    useEffect(() => {
+    // Before the first paint: a dark system would otherwise get one frame of light tokens.
+    useLayoutEffect(() => {
         document.documentElement.classList.toggle('dark', dark);
     }, [dark]);
 

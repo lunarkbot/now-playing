@@ -50,11 +50,6 @@
 
   --ring: var(--primary-line);
 
-  font-family: 'Inter Variable', Inter, system-ui, sans-serif;
-  font-size: 13px;
-  font-feature-settings:
-    'liga' 1,
-    'calt' 1;
   color-scheme: light;
 }
 
@@ -95,6 +90,9 @@
 }
 
 @theme inline {
+  --font-sans: 'Inter Variable', Inter, system-ui, sans-serif;
+  --font-sans--font-feature-settings: 'liga' 1, 'calt' 1;
+
   --color-background: var(--background);
   --color-layer: var(--layer);
   --color-card: var(--card);
@@ -129,14 +127,17 @@
   --radius-xl: 12px; /* emoji tiles */
 }
 
-/* Transparent, so the window's Mica shows through. */
-body {
-  margin: 0;
-  background-color: transparent;
-  color: var(--foreground);
-}
+@layer base {
+  /* 13px on `body`, not `:root`: Tailwind's spacing and the radii are in rem, sized for 16px. */
+  body {
+    font-size: 13px;
+    /* Transparent, so the window's Mica shows through. */
+    background-color: transparent;
+    color: var(--foreground);
+  }
 
-/* Without Mica (Windows 10) the transparent window would be see-through. */
-html.no-native-backdrop body {
-  background-color: var(--background);
+  /* Without Mica (Windows 10) the transparent window would be see-through. */
+  html.no-native-backdrop body {
+    background-color: var(--background);
+  }
 }

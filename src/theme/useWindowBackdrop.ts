@@ -9,8 +9,15 @@ import type { ColorScheme } from './useColorScheme.ts';
  */
 export function useWindowBackdrop(scheme: ColorScheme): void {
     useEffect(() => {
+        // A later scheme's answer, or none after unmounting, must not be overwritten by this one.
+        let stale = false;
         const markFallback = (on: boolean) => {
-            document.documentElement.classList.toggle('no-native-backdrop', on);
+            if (!stale) {
+                document.documentElement.classList.toggle(
+                    'no-native-backdrop',
+                    on,
+                );
+            }
         };
         invoke('apply_window_backdrop', { dark: scheme === 'dark' })
             .then((applied) => {
@@ -19,5 +26,8 @@ export function useWindowBackdrop(scheme: ColorScheme): void {
             .catch(() => {
                 markFallback(true);
             });
+        return () => {
+            stale = true;
+        };
     }, [scheme]);
 }
