@@ -1,5 +1,7 @@
 //! Now Playing Status: shows the music playing on this PC in the user's Telegram status.
 
+#[cfg(windows)]
+pub mod engine;
 pub mod listening;
 pub mod media;
 pub mod profile;
@@ -16,8 +18,49 @@ pub fn run() {
     )]
     let context = tauri::generate_context!();
 
-    if let Err(error) = tauri::Builder::default().run(context) {
-        eprintln!("Now Playing Status failed to start: {error}");
-        std::process::exit(1);
+    // Two instances would each write the bio and restore it over the other.
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {}));
+    #[cfg(windows)]
+    let builder = builder.setup(|app| {
+        use tauri::Manager as _;
+        app.manage(engine::Engine::start());
+        Ok(())
+    });
+
+    match builder.build(context) {
+        Ok(app) => app.run(on_event),
+        Err(error) => {
+            eprintln!("Now Playing Status failed to start: {error}");
+            std::process::exit(1);
+        }
     }
 }
+
+#[cfg(windows)]
+fn on_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    use tauri::Manager as _;
+
+    let tauri::RunEvent::ExitRequested { api, code, .. } = event else {
+        return;
+    };
+    let Some(engine) = app.try_state::<engine::Engine>() else {
+        return;
+    };
+    // The exit waits until the user's own profile is back; the second request, made by
+    // `exit` below once it is, goes through.
+    if !engine.begin_stop() {
+        return;
+    }
+    api.prevent_exit();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(engine) = app.try_state::<engine::Engine>() {
+            engine.stop().await;
+        }
+        app.exit(code.unwrap_or(0));
+    });
+}
+
+#[cfg(not(windows))]
+fn on_event(_app: &tauri::AppHandle, _event: tauri::RunEvent) {}

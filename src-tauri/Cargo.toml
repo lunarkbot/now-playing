@@ -26,6 +26,10 @@ reqwest = { version = "0.13", default-features = false, features = ["native-tls"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+# Two instances would each write the bio and restore it over the other.
+tauri-plugin-single-instance = "2"
+# The engine's timers, channels and select over Tauri's own runtime; Tauri already builds it.
+tokio = { version = "1", features = ["macros", "sync", "time"] }
 
 [target.'cfg(windows)'.dependencies]
 keyring-core = "1"
