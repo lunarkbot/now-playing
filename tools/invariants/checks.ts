@@ -12,8 +12,23 @@ export interface Failure {
 
 const TEST_FILE = /\.test\.tsx?$/;
 
+/** Shipped TypeScript: the app's frontend and the Mini App's page. */
 const isFrontendSource = (path: string) =>
-    /^src\/.*\.tsx?$/.test(path) && !TEST_FILE.test(path);
+    /^(?:mini-app\/)?src\/.*\.tsx?$/.test(path) && !TEST_FILE.test(path);
+
+/** Shipped HTML: the app's window and the Mini App's page. */
+const isHtmlPage = (path: string) => /^(?:mini-app\/)?index\.html$/.test(path);
+
+/** Shipped CSS: styles of the app and of the Mini App. */
+const isStyleSheet = (path: string) =>
+    /^(?:mini-app\/)?src\/.*\.css$/.test(path);
+
+/** The value of every attribute, quoted or not: where a page names a script, a link or a CSP. */
+const HTML_ATTRIBUTE =
+    /\s[\w:-]+\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+
+/** What CSS loads: the argument of `url(…)`, and every quoted string, which `@import` takes. */
+const CSS_REFERENCE = /url\(\s*([^'")\s][^)\s]*)\s*\)|"([^"]*)"|'([^']*)'/g;
 
 const isRustSource = (path: string) => /^src-tauri\/src\/.*\.rs$/.test(path);
 
@@ -188,8 +203,8 @@ export function checkCommandRegistration(
 
 // --- host-budget -----------------------------------------------------------
 
-/** The authority of a URL: what lies between `scheme://` and the path, query or fragment. */
-const URL_AUTHORITY = /\b[a-z][a-z0-9+.-]*:\/\/([^/\s?#'"`{}\\]+)/gi;
+/** The authority of a URL: what lies between `scheme://` and the path, query or fragment; a CSP ends a source with `;`. */
+const URL_AUTHORITY = /\b[a-z][a-z0-9+.-]*:\/\/([^/\s?#;'"`{}\\]+)/gi;
 /** A host written without a scheme, as CSP sources and socket addresses do: `//h`, `*.h`, `h:443`, `h/path`. */
 const HOST_TOKEN =
     /^(?:\/\/)?(?:\*\.)?([a-z0-9.-]+)(?::(?:\d+|\*))?(?:\/\S*)?$/i;
@@ -206,30 +221,38 @@ function hostOf(authority: string): string {
 }
 
 /**
- * Hosts named in the strings of shipped code and config: in URLs, and written bare.
+ * Hosts named in the strings of shipped code and config: in URLs, and written bare. A page
+ * or a style sheet is also read whole for URLs, which catches inline scripts and styles.
  *
  * @throws {SyntaxError} If a shipped JSON config does not parse.
  */
 export function namedHosts(
     files: readonly SourceFile[],
 ): { host: string; file: string }[] {
-    return files.flatMap((file) =>
-        stringsOf(file).flatMap((text) => {
-            const fromUrls = [...text.matchAll(URL_AUTHORITY)].map((match) =>
+    return files.flatMap((file) => {
+        const strings = stringsOf(file);
+        const whole =
+            isHtmlPage(file.path) || isStyleSheet(file.path) ? [file.text] : [];
+        const fromUrls = [...strings, ...whole].flatMap((text) =>
+            [...text.matchAll(URL_AUTHORITY)].map((match) =>
                 hostOf(match[1] ?? ''),
-            );
-            const bare = text.split(/[\s;,\\]+/).flatMap((token) => {
+            ),
+        );
+        const bare = strings.flatMap((text) =>
+            text.split(/[\s;,\\]+/).flatMap((token) => {
                 const host = HOST_TOKEN.exec(token)?.[1] ?? '';
                 return BARE_HOST.test(host) && !FILE_LIKE.test(host)
                     ? [host]
                     : [];
-            });
-            return [...fromUrls, ...bare]
+            }),
+        );
+        const hosts = new Set(
+            [...fromUrls, ...bare]
                 .map((host) => host.toLowerCase())
-                .filter((host) => host !== '')
-                .map((host) => ({ host, file: file.path }));
-        }),
-    );
+                .filter((host) => host !== ''),
+        );
+        return [...hosts].map((host) => ({ host, file: file.path }));
+    });
 }
 
 function stringsOf(file: SourceFile): string[] {
@@ -259,6 +282,16 @@ function stringsOf(file: SourceFile): string[] {
         visit(parseTypeScript(file));
         return found;
     }
+    if (isHtmlPage(file.path)) {
+        return [...file.text.matchAll(HTML_ATTRIBUTE)].map(
+            (match) => match[1] ?? match[2] ?? match[3] ?? '',
+        );
+    }
+    if (isStyleSheet(file.path)) {
+        return [...file.text.matchAll(CSS_REFERENCE)].map(
+            (match) => match[1] ?? match[2] ?? match[3] ?? '',
+        );
+    }
     if (
         TAURI_CONFIG.test(file.path) ||
         (CAPABILITY_FILE.test(file.path) && file.path.endsWith('.json'))
@@ -280,25 +313,43 @@ function jsonStrings(value: unknown): string[] {
     return [];
 }
 
+/** A host the shipped code may name, where it may name it, and why. */
+export interface AllowedHost {
+    readonly reason: string;
+    /** Files by path, or every file under a directory given with a trailing `/`. */
+    readonly files: readonly string[];
+}
+
+const covers = (scope: string, path: string) =>
+    scope.endsWith('/') ? path.startsWith(scope) : path === scope;
+
 /**
- * A host in shipped code or config that is not on the reviewed list.
+ * A host in shipped code or config that is not on the reviewed list, or is named outside
+ * the files its entry allows.
  *
  * @throws {SyntaxError} If a shipped JSON config does not parse.
  */
 export function checkHostBudget(
     files: readonly SourceFile[],
-    allowed: ReadonlyMap<string, string>,
+    allowed: ReadonlyMap<string, AllowedHost>,
 ): Failure[] {
-    const seen = new Set<string>();
-    return namedHosts(files).flatMap(({ host, file }) => {
-        const key = `${file} ${host}`;
-        if (allowed.has(host) || seen.has(key)) return [];
-        seen.add(key);
+    return namedHosts(files).flatMap(({ host, file }): Failure[] => {
+        const entry = allowed.get(host);
+        if (entry === undefined) {
+            return [
+                {
+                    check: 'host-budget',
+                    file,
+                    message: `names the host \`${host}\`, which is not on the list in tools/invariants/budgets.ts. The app talks only to the Telegram Bot API, with no analytics or telemetry; remove the host, or add it to ALLOWED_HOSTS with the reason it is needed.`,
+                },
+            ];
+        }
+        if (entry.files.some((scope) => covers(scope, file))) return [];
         return [
             {
                 check: 'host-budget',
                 file,
-                message: `names the host \`${host}\`, which is not on the list in tools/invariants/budgets.ts. The app talks only to the Telegram Bot API, with no analytics or telemetry; remove the host, or add it to ALLOWED_HOSTS with the reason it is needed.`,
+                message: `names the host \`${host}\`, which tools/invariants/budgets.ts allows only in ${entry.files.join(', ')}. Each host is allowed where its reason holds; move the use there, or widen the entry with the reason it holds here too.`,
             },
         ];
     });

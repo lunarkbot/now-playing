@@ -2,7 +2,8 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeStruct as _;
+use serde::{Deserialize, Serialize, Serializer};
 
 /// A Telegram user id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -35,6 +36,65 @@ pub struct Message {
     pub chat: Chat,
     /// The text, for text messages.
     pub text: Option<String>,
+    /// What a Mini App opened from a keyboard button sent back.
+    pub web_app_data: Option<WebAppData>,
+}
+
+/// The data a Mini App sent with `Telegram.WebApp.sendData`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WebAppData {
+    /// The data, as the Mini App wrote it; the user's client could have sent anything.
+    pub data: String,
+}
+
+/// A keyboard the bot shows the user in place of the usual one, or takes away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplyMarkup {
+    /// Shows a keyboard.
+    Keyboard(ReplyKeyboard),
+    /// Takes away a keyboard the bot showed before.
+    Remove,
+}
+
+impl Serialize for ReplyMarkup {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Keyboard(keyboard) => keyboard.serialize(serializer),
+            Self::Remove => {
+                // Telegram's `ReplyKeyboardRemove`: the field is required and only `true` is valid.
+                let mut remove = serializer.serialize_struct("ReplyKeyboardRemove", 1)?;
+                remove.serialize_field("remove_keyboard", &true)?;
+                remove.end()
+            }
+        }
+    }
+}
+
+/// Rows of buttons in place of the user's keyboard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReplyKeyboard {
+    /// The rows, top to bottom.
+    pub keyboard: Vec<Vec<KeyboardButton>>,
+    /// Fit the keyboard's height to its buttons.
+    pub resize_keyboard: bool,
+    /// Hide the keyboard once a button is used.
+    pub one_time_keyboard: bool,
+}
+
+/// A keyboard button that opens a Mini App.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KeyboardButton {
+    /// The label.
+    pub text: String,
+    /// The Mini App it opens.
+    pub web_app: WebAppInfo,
+}
+
+/// A Mini App, by its HTTPS URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WebAppInfo {
+    /// The page Telegram opens.
+    pub url: String,
 }
 
 /// The chat a message was sent in.
@@ -229,6 +289,45 @@ mod tests {
         assert_eq!(message.text.as_deref(), Some("/start"));
         assert_eq!(message.from.unwrap().display_name(), "Ada L (@ada)");
         assert_eq!(update.business_connection, None);
+    }
+
+    #[test]
+    fn mini_app_answer_parses() {
+        let message: Message = parse(
+            r#"{"message_id":2,"date":1700000000,
+                "from":{"id":42,"is_bot":false,"first_name":"Ada"},
+                "chat":{"id":42,"type":"private","first_name":"Ada"},
+                "web_app_data":{"data":"emoji-status-access:allowed","button_text":"Allow emoji status"}}"#,
+        );
+        assert_eq!(message.text, None);
+        assert_eq!(
+            message.web_app_data,
+            Some(WebAppData {
+                data: "emoji-status-access:allowed".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn keyboards_serialize_as_the_bot_api_reads_them() {
+        let keyboard = ReplyMarkup::Keyboard(ReplyKeyboard {
+            keyboard: vec![vec![KeyboardButton {
+                text: "Allow".to_owned(),
+                web_app: WebAppInfo {
+                    url: "https://example.com/".to_owned(),
+                },
+            }]],
+            resize_keyboard: true,
+            one_time_keyboard: true,
+        });
+        assert_eq!(
+            serde_json::to_string(&keyboard).unwrap(),
+            r#"{"keyboard":[[{"text":"Allow","web_app":{"url":"https://example.com/"}}]],"resize_keyboard":true,"one_time_keyboard":true}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&ReplyMarkup::Remove).unwrap(),
+            r#"{"remove_keyboard":true}"#
+        );
     }
 
     #[test]

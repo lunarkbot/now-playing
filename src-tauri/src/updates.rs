@@ -1,11 +1,13 @@
-//! Incoming updates: binding the owner, and following the owner's Business connection.
+//! Incoming updates: binding the owner, following the owner's Business connection, and
+//! hearing the owner's emoji status grant.
 //!
 //! The bot works for one user. Until the user confirms who that is, the only update that
 //! means anything is `/start` in a private chat; afterwards, only the owner's own Business
-//! connection does. Everything else is skipped.
+//! connection and the owner's answer from the Mini App do. Everything else is skipped.
 
+use crate::emoji_access;
 use crate::state::{BusinessLink, Owner, State};
-use crate::telegram::{BusinessConnection, ChatKind, Message, Update, User};
+use crate::telegram::{BusinessConnection, ChatKind, Message, Update, User, UserId};
 
 /// What an update asks of the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +18,8 @@ pub enum Event {
     /// The owner connected the bot, changed its rights or disconnected it. The new link
     /// is already in the state.
     BusinessLinkChanged(BusinessLink),
+    /// The owner allowed the bot to set their emoji status, in the Mini App.
+    EmojiStatusAccessGranted,
 }
 
 /// Applies one update: moves the offset past it and records the owner's Business
@@ -29,6 +33,11 @@ pub fn apply(state: &mut State, update: Update) -> Option<Event> {
             .and_then(start_sender)
             .map(Event::OwnerCandidate);
     };
+
+    if let Some(message) = update.message {
+        return grants_emoji_status_access(&message, owner.id)
+            .then_some(Event::EmojiStatusAccessGranted);
+    }
 
     let connection = update.business_connection?;
     if connection.user.id != owner.id {
@@ -53,6 +62,16 @@ fn start_sender(message: Message) -> Option<User> {
     (is_start && message.chat.kind == ChatKind::Private && !user.is_bot).then_some(user)
 }
 
+/// Whether this is the Mini App's grant, sent by the owner in the private chat with the bot.
+fn grants_emoji_status_access(message: &Message, owner: UserId) -> bool {
+    message.chat.kind == ChatKind::Private
+        && message.from.as_ref().is_some_and(|user| user.id == owner)
+        && message
+            .web_app_data
+            .as_ref()
+            .is_some_and(|answer| answer.data == emoji_access::GRANTED)
+}
+
 fn business_link(connection: BusinessConnection) -> BusinessLink {
     BusinessLink {
         connection_id: connection.id,
@@ -65,7 +84,7 @@ fn business_link(connection: BusinessConnection) -> BusinessLink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::telegram::{BusinessBotRights, Chat, UserId};
+    use crate::telegram::{BusinessBotRights, Chat, WebAppData};
 
     const OWNER: i64 = 42;
     const STRANGER: i64 = 7;
@@ -87,6 +106,7 @@ mod tests {
                 from: Some(from),
                 chat: Chat { kind },
                 text: Some(text.to_owned()),
+                web_app_data: None,
             }),
             business_connection: None,
         }
@@ -94,6 +114,21 @@ mod tests {
 
     fn start(update_id: i64, from: i64) -> Update {
         message(update_id, user(from), ChatKind::Private, "/start")
+    }
+
+    fn mini_app_answer(update_id: i64, from: i64, kind: ChatKind, data: &str) -> Update {
+        Update {
+            update_id,
+            message: Some(Message {
+                from: Some(user(from)),
+                chat: Chat { kind },
+                text: None,
+                web_app_data: Some(WebAppData {
+                    data: data.to_owned(),
+                }),
+            }),
+            business_connection: None,
+        }
     }
 
     fn connection(
@@ -228,6 +263,37 @@ mod tests {
         assert_eq!(state.business.as_ref().map(|b| b.can_edit_bio), Some(false));
         apply(&mut state, connection(5, OWNER, Some(true), false));
         assert_eq!(state.business.as_ref().map(|b| b.is_enabled), Some(false));
+    }
+
+    #[test]
+    fn owners_grant_from_the_mini_app_is_heard() {
+        let mut state = bound();
+        let update = mini_app_answer(3, OWNER, ChatKind::Private, emoji_access::GRANTED);
+        assert_eq!(
+            apply(&mut state, update),
+            Some(Event::EmojiStatusAccessGranted)
+        );
+        assert_eq!(state.update_offset, Some(4));
+    }
+
+    #[test]
+    fn other_mini_app_answers_grant_nothing() {
+        for update in [
+            mini_app_answer(1, STRANGER, ChatKind::Private, emoji_access::GRANTED),
+            mini_app_answer(2, OWNER, ChatKind::Group, emoji_access::GRANTED),
+            mini_app_answer(3, OWNER, ChatKind::Private, "emoji-status-access:declined"),
+            message(4, user(OWNER), ChatKind::Private, emoji_access::GRANTED),
+        ] {
+            let mut state = bound();
+            assert_eq!(apply(&mut state, update.clone()), None, "{update:?}");
+        }
+    }
+
+    #[test]
+    fn grant_is_not_heard_while_unbound() {
+        let mut state = State::default();
+        let update = mini_app_answer(1, OWNER, ChatKind::Private, emoji_access::GRANTED);
+        assert_eq!(apply(&mut state, update), None);
     }
 }
 //endregion

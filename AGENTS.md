@@ -9,7 +9,7 @@ Rules for AI agents (and humans) working in this repository. Read it in full bef
 - It reads the current track from Windows media sessions (SMTC), only from apps on the user's allow-list.
 - It writes to Telegram through the user's **own** bot: the bio through a Telegram Business connection, the emoji status through a permission granted once in a Mini App.
 - It runs locally. There is no server of ours; every user runs their own instance with their own bot.
-- `mini-app/` (planned) is a static page on GitHub Pages that asks for the emoji-status permission. It holds no secrets.
+- `mini-app/` is a static page on GitHub Pages that asks for the emoji-status permission. It holds no secrets.
 
 **Stack:** Tauri 2 (Rust, edition 2024) + React + TypeScript, built with Vite, managed with pnpm. Windows only.
 
@@ -106,7 +106,9 @@ now-playing/
 ├── eslint.config.js, tsconfig.json, tsconfig.node.json, vite.config.ts
 ├── rust-toolchain.toml, rustfmt.toml, clippy.toml
 ├── index.html
+├── .github/workflows/        ← CI (`just ci`), Mini App deployment to Pages
 ├── src/                      ← frontend (React + TypeScript)
+├── mini-app/                 ← Mini App: one static page, TypeScript, its own Vite build
 ├── src-tauri/                ← backend (Rust): Cargo.toml, tauri.conf.json, capabilities/, src/,
 │                               examples/debug.rs (debug CLI, `just debug`)
 └── tools/invariants/         ← repository checks, run by Vitest

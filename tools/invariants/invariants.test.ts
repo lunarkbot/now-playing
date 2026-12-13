@@ -137,7 +137,9 @@ describe('command-registration', () => {
 });
 
 describe('host-budget', () => {
-    const allowed = new Map([['api.telegram.org', 'test']]);
+    const allowed = new Map([
+        ['api.telegram.org', { reason: 'test', files: ['src-tauri/src/'] }],
+    ]);
 
     it('allows listed hosts, by URL and as a bare constant', () => {
         const rust: SourceFile = {
@@ -257,7 +259,7 @@ describe('host-budget', () => {
             text: JSON.stringify({
                 app: {
                     security: {
-                        csp: "default-src 'self'; connect-src ipc: http://ipc.localhost cdn.example.com *.tracker.io",
+                        csp: "default-src 'self'; connect-src ipc: http://ipc.localhost cdn.example.com *.tracker.io https://img.example.com; img-src 'self'",
                     },
                 },
             }),
@@ -271,6 +273,7 @@ describe('host-budget', () => {
                 .map(({ host }) => host)
                 .filter((host) => host !== 'ipc.localhost'),
         ).toEqual([
+            'img.example.com',
             'cdn.example.com',
             'tracker.io',
             'socket.example.com',
@@ -292,6 +295,85 @@ describe('host-budget', () => {
         expect(namedHosts(files).map(({ host }) => host)).toEqual([
             'a.example.com',
             'b.example.com',
+        ]);
+    });
+
+    it('reads the attributes of the shipped pages, not their text', () => {
+        const page: SourceFile = {
+            path: 'mini-app/index.html',
+            text: `<meta content="script-src 'self' https://telegram.org" />\n<script src='https://cdn.example.com/sdk.js'></script>\n<p>Telegram.WebApp sets it.</p>\n<script type="module" src="./src/main.ts"></script>`,
+        };
+        expect(namedHosts([page]).map(({ host }) => host)).toEqual([
+            'telegram.org',
+            'cdn.example.com',
+        ]);
+    });
+
+    it('reads unquoted attributes, inline scripts and inline styles', () => {
+        const page: SourceFile = {
+            path: 'index.html',
+            text: [
+                '<script src=https://a.example.com/s.js></script>',
+                "<script>fetch('https://b.example.com/e');</script>",
+                '<style>@import url(https://c.example.com/x.css);</style>',
+            ].join('\n'),
+        };
+        expect(namedHosts([page]).map(({ host }) => host)).toEqual([
+            'a.example.com',
+            'b.example.com',
+            'c.example.com',
+        ]);
+    });
+
+    it('reads the shipped style sheets', () => {
+        const sheet: SourceFile = {
+            path: 'mini-app/src/style.css',
+            text: [
+                "@import 'https://a.example.com/x.css';",
+                '@font-face { src: url(//b.example.com/f.woff2); }',
+                "body { font-family: 'Segoe UI', system-ui; }",
+                "@font-face { src: url('./fonts/Inter.woff2'); }",
+            ].join('\n'),
+        };
+        expect(namedHosts([sheet]).map(({ host }) => host)).toEqual([
+            'a.example.com',
+            'b.example.com',
+        ]);
+    });
+
+    it('refuses a listed host outside the files its entry allows', () => {
+        const view: SourceFile = {
+            path: 'mini-app/src/main.ts',
+            text: "fetch('https://api.telegram.org/bot');",
+        };
+        const rust: SourceFile = {
+            path: 'src-tauri/src/telegram.rs',
+            text: 'const U: &str = "https://api.telegram.org/bot";\n',
+        };
+        const failures = checkHostBudget([view, rust], allowed);
+        expect(failures.map(({ file }) => file)).toEqual([
+            'mini-app/src/main.ts',
+        ]);
+        expect(failures[0]?.message).toContain('allows only in src-tauri/src/');
+        const scoped = new Map([
+            ['x.example.com', { reason: 'test', files: ['src/lib/x.ts'] }],
+        ]);
+        const elsewhere: SourceFile = {
+            path: 'src/lib/xy.ts',
+            text: "fetch('https://x.example.com');",
+        };
+        expect(checks(checkHostBudget([elsewhere], scoped))).toEqual([
+            'host-budget',
+        ]);
+    });
+
+    it("reads the Mini App's code like the app's", () => {
+        const view: SourceFile = {
+            path: 'mini-app/src/main.ts',
+            text: "fetch('https://analytics.example.com/e');",
+        };
+        expect(checks(checkHostBudget([view], allowed))).toEqual([
+            'host-budget',
         ]);
     });
 });
@@ -394,9 +476,21 @@ describe('the repository', async () => {
             'src-tauri/src/lib.rs',
         );
         expect(capabilities.length).toBeGreaterThan(0);
-        expect(namedHosts(files).map(({ host }) => host)).toContain(
-            'localhost',
+        expect(namedHosts(files).map(({ host }) => host)).toEqual(
+            expect.arrayContaining(['localhost', 'telegram.org']),
         );
+    });
+
+    // A test in tools/ runs on every commit, whichever side of the pair changed.
+    it('has the Mini App send the answer the app reads', () => {
+        const page = /export const ACCESS_GRANTED = '([^']+)';/.exec(
+            read('mini-app/src/access.ts'),
+        )?.[1];
+        const app = /pub const GRANTED: &str = "([^"]+)";/.exec(
+            read('src-tauri/src/emoji_access.rs'),
+        )?.[1];
+        expect(page).toMatch(/\S/);
+        expect(page).toBe(app);
     });
 
     it('breaks no invariant', () => {

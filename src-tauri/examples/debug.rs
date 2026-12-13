@@ -5,6 +5,7 @@ use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use now_playing_lib::emoji_access;
 use now_playing_lib::media::smtc::{MediaError, Smtc};
 use now_playing_lib::media::{AllowList, now_playing};
 use now_playing_lib::profile::{self, ProfileError};
@@ -24,6 +25,7 @@ Usage: just debug <command>
   probe                        print every field the allowed players report, whenever it changes
   token                        read a bot token from stdin into Windows Credential Manager
   bind                         confirm the owner (/start) and wait for the Business connection
+  emoji-access                 send the owner the Mini App button and wait for the grant
   status                       print the saved state
   set-bio <text>               set the bio, saving the user's own first
   set-status <emoji-id> <min>  set the emoji status for <min> minutes, saving the user's own first
@@ -38,6 +40,8 @@ enum CliError {
     Usage(String),
     #[error("no bot token is stored: run `just debug token` first")]
     NoToken,
+    #[error("no owner is bound: run `just debug bind` first")]
+    NoOwner,
     #[error("terminal or runtime failure: {0}")]
     Io(#[from] io::Error),
     #[error(transparent)]
@@ -81,6 +85,7 @@ async fn run(args: &[String]) -> Result<(), CliError> {
         ("probe", []) => probe().await,
         ("token", []) => token(),
         ("bind", []) => bind().await,
+        ("emoji-access", []) => emoji_access().await,
         ("status", []) => status(),
         // Joined so that `just debug set-bio two words` works without quoting through just.
         ("set-bio", words) if !words.is_empty() => set_bio(&words.join(" ")).await,
@@ -264,6 +269,9 @@ async fn bind() -> Result<(), CliError> {
                     "Business connection {}: enabled {}, may edit the bio {}.",
                     link.connection_id, link.is_enabled, link.can_edit_bio
                 ),
+                Some(Event::EmojiStatusAccessGranted) => {
+                    println!("Emoji status access granted.");
+                }
                 None => {}
             }
         }
@@ -287,6 +295,41 @@ async fn bind() -> Result<(), CliError> {
             }
         } else {
             println!("No owner: send /start to the bot from your own account.");
+        }
+    }
+}
+
+async fn emoji_access() -> Result<(), CliError> {
+    let (bot, file, mut state) = session()?;
+    let owner = state.owner.as_ref().ok_or(CliError::NoOwner)?.id;
+    // A grant left over from an earlier request would otherwise pass for the answer to this one.
+    loop {
+        let waiting = bot.get_updates(state.update_offset, Duration::ZERO).await?;
+        if waiting.is_empty() {
+            break;
+        }
+        for update in waiting {
+            updates::apply(&mut state, update);
+        }
+        file.save(&state)?;
+    }
+    emoji_access::request(&bot, owner).await?;
+    println!(
+        "Sent. In the chat with your bot, tap \"Allow emoji status\" below the messages and \
+         allow it. Ctrl+C to stop."
+    );
+    loop {
+        let mut granted = false;
+        for update in bot.get_updates(state.update_offset, LONG_POLL).await? {
+            if updates::apply(&mut state, update) == Some(Event::EmojiStatusAccessGranted) {
+                granted = true;
+            }
+        }
+        file.save(&state)?;
+        if granted {
+            emoji_access::acknowledge(&bot, owner).await?;
+            println!("Granted. `just debug set-status <emoji-id> <min>` should work now.");
+            return Ok(());
         }
     }
 }

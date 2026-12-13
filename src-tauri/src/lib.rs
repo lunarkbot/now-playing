@@ -4,6 +4,7 @@
 pub mod apps;
 #[cfg(windows)]
 pub mod commands;
+pub mod emoji_access;
 #[cfg(windows)]
 pub mod engine;
 #[cfg(windows)]

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Now Playing Status</title>
+    <link rel="stylesheet" href="./src/style.css" />
+    <!-- A classic script that must run before the page's module: it sets Telegram.WebApp. -->
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  </head>
+
+  <body>
+    <main>
+      <h1>Emoji status</h1>
+      <p>
+        Now Playing Status can set your emoji status while music plays and put
+        your own back when it stops. Telegram asks you once.
+      </p>
+      <button id="allow" type="button" disabled>Allow emoji status</button>
+      <p id="status" class="hint" role="status"></p>
+    </main>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>
