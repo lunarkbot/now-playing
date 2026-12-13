@@ -46,6 +46,8 @@ windows = { version = "0.62", features = [
     "Foundation",
     "Foundation_Collections",
     "Media_Control",
+    # Readable names of the players, in apps.rs.
+    "ApplicationModel",
     # The sleep notification, in power.rs.
     "Win32_System_Power",
     "Win32_UI_WindowsAndMessaging",

@@ -4,8 +4,9 @@
 use serde::Serialize;
 
 use crate::listening::Status;
-use crate::media::{MediaSession, PlaybackStatus, current};
+use crate::media::{MediaSession, PlaybackStatus};
 use crate::problem::Problem;
+use crate::settings::KnownPlayer;
 
 /// The engine as the windows show it. Sent to them as JSON, in camelCase.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -23,7 +24,7 @@ pub struct Snapshot {
     pub track: Option<ShownTrack>,
     /// The text in the bio, while broadcasting.
     pub bio: Option<String>,
-    /// The allowed players with a media session, in the order Windows lists them.
+    /// The allowed players, in the order first seen, each with what it is doing.
     pub players: Vec<Player>,
 }
 
@@ -70,6 +71,19 @@ pub struct Broadcast<'a> {
     pub bio: &'a str,
 }
 
+/// What the engine is doing, apart from what plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Condition {
+    /// What the app is doing.
+    pub status: Status,
+    /// The user paused broadcasting.
+    pub paused: bool,
+    /// None of the app's text is left in the profile to undo.
+    pub restored: bool,
+    /// What is wrong; sent only with an error.
+    pub problem: Option<Problem>,
+}
+
 impl Snapshot {
     /// A snapshot with no sessions read, such as before the engine runs: idle, or in error
     /// for `problem`.
@@ -80,41 +94,59 @@ impl Snapshot {
         } else {
             Status::Idle
         };
-        Self::new(status, false, true, problem, &[], None)
+        let condition = Condition {
+            status,
+            paused: false,
+            restored: true,
+            problem,
+        };
+        Self::new(condition, &[], &[], None, None)
     }
 
-    /// The snapshot of `sessions` in `status`. While `broadcast` is given, its session is the
-    /// track shown: the bio still carries it for a moment after the player stopped.
+    /// The snapshot in `condition`, of the allowed `players` and their `sessions`. The track
+    /// shown is the broadcast one while there is one, since the bio still carries it for a
+    /// moment after its player stopped; else `current`.
     #[must_use]
     pub fn new(
-        status: Status,
-        paused: bool,
-        restored: bool,
-        problem: Option<Problem>,
+        condition: Condition,
+        players: &[KnownPlayer],
         sessions: &[MediaSession],
+        current: Option<&MediaSession>,
         broadcast: Option<Broadcast<'_>>,
     ) -> Self {
-        let shown = broadcast.map(|b| b.session).or_else(|| current(sessions));
+        let name_of = |app_id: &str| {
+            players
+                .iter()
+                .find(|player| player.app_id.eq_ignore_ascii_case(app_id))
+                .map_or_else(|| player_name(app_id), |player| player.name.clone())
+        };
+        let shown = broadcast.map(|b| b.session).or(current);
         Self {
-            status,
-            paused,
-            restored,
-            problem: problem.filter(|_| status == Status::Error),
+            status: condition.status,
+            paused: condition.paused,
+            restored: condition.restored,
+            problem: condition
+                .problem
+                .filter(|_| condition.status == Status::Error),
             track: shown.map(|session| ShownTrack {
                 title: session.track.title.clone(),
                 artist: session.track.artist.clone(),
-                player: player_name(&session.app_id),
+                player: name_of(&session.app_id),
             }),
             bio: broadcast.map(|b| b.bio.to_owned()),
-            players: sessions
+            players: players
                 .iter()
-                .map(|session| Player {
-                    name: player_name(&session.app_id),
-                    state: match session.status {
-                        PlaybackStatus::Playing => PlayerState::Playing,
-                        PlaybackStatus::Paused => PlayerState::Paused,
-                        _ => PlayerState::Idle,
-                    },
+                .filter(|player| player.allowed)
+                .map(|player| Player {
+                    name: player.name.clone(),
+                    state: sessions
+                        .iter()
+                        .find(|session| session.app_id.eq_ignore_ascii_case(&player.app_id))
+                        .map_or(PlayerState::Idle, |session| match session.status {
+                            PlaybackStatus::Playing => PlayerState::Playing,
+                            PlaybackStatus::Paused => PlayerState::Paused,
+                            _ => PlayerState::Idle,
+                        }),
                 })
                 .collect(),
         }
@@ -182,22 +214,40 @@ mod tests {
         assert_eq!(player_name("é.exe"), "é");
     }
 
+    fn condition(status: Status) -> Condition {
+        Condition {
+            status,
+            paused: false,
+            restored: false,
+            problem: None,
+        }
+    }
+
+    fn known(app_id: &str, name: &str, allowed: bool) -> KnownPlayer {
+        KnownPlayer {
+            app_id: app_id.to_owned(),
+            name: name.to_owned(),
+            allowed,
+        }
+    }
+
     #[test]
-    fn track_and_players_come_from_the_sessions() {
-        let sessions = [
-            session("vlc.exe", PlaybackStatus::Stopped, "Old"),
-            session("Spotify.exe", PlaybackStatus::Playing, "Midnight City"),
-        ];
+    fn track_comes_from_the_broadcast_named_as_known() {
+        let sessions = [session(
+            "Spotify.exe",
+            PlaybackStatus::Playing,
+            "Midnight City",
+        )];
         let broadcast = Broadcast {
-            session: &sessions[1],
+            session: &sessions[0],
             bio: "🎧 M83 — Midnight City",
         };
+        let players = [known("Spotify.exe", "Spotify", true)];
         let snapshot = Snapshot::new(
-            Status::Broadcasting,
-            false,
-            false,
-            None,
+            condition(Status::Broadcasting),
+            &players,
             &sessions,
+            None,
             Some(broadcast),
         );
         assert_eq!(
@@ -209,16 +259,35 @@ mod tests {
             })
         );
         assert_eq!(snapshot.bio.as_deref(), Some("🎧 M83 — Midnight City"));
+    }
+
+    #[test]
+    fn players_are_the_allowed_ones_with_their_state_or_idle_without_a_session() {
+        let sessions = [
+            session("VLC.EXE", PlaybackStatus::Paused, "Song"),
+            session("Spotify.exe", PlaybackStatus::Playing, "Song"),
+        ];
+        let players = [
+            known("Spotify.exe", "Spotify", true),
+            known("foobar2000.exe", "foobar2000", true),
+            known("vlc.exe", "VLC media player", true),
+            known("Microsoft.ZuneMusic!App", "Media Player", false),
+        ];
+        let snapshot = Snapshot::new(condition(Status::Idle), &players, &sessions, None, None);
         assert_eq!(
             snapshot.players,
             vec![
                 Player {
-                    name: "vlc".to_owned(),
+                    name: "Spotify".to_owned(),
+                    state: PlayerState::Playing
+                },
+                Player {
+                    name: "foobar2000".to_owned(),
                     state: PlayerState::Idle
                 },
                 Player {
-                    name: "Spotify".to_owned(),
-                    state: PlayerState::Playing
+                    name: "VLC media player".to_owned(),
+                    state: PlayerState::Paused
                 },
             ]
         );
@@ -233,11 +302,10 @@ mod tests {
             bio: "🎧 M83 — Midnight City",
         };
         let snapshot = Snapshot::new(
-            Status::Broadcasting,
-            false,
-            false,
-            None,
-            &[paused],
+            condition(Status::Broadcasting),
+            &[],
+            std::slice::from_ref(&paused),
+            Some(&paused),
             Some(broadcast),
         );
         assert_eq!(
@@ -249,7 +317,13 @@ mod tests {
     #[test]
     fn without_a_broadcast_there_is_no_bio_and_the_track_is_the_current_one() {
         let sessions = [session("Spotify.exe", PlaybackStatus::Paused, "Song")];
-        let snapshot = Snapshot::new(Status::Paused, true, true, None, &sessions, None);
+        let snapshot = Snapshot::new(
+            condition(Status::Paused),
+            &[],
+            &sessions,
+            Some(&sessions[0]),
+            None,
+        );
         assert_eq!(snapshot.bio, None);
         assert_eq!(
             snapshot.track.map(|track| track.title).as_deref(),
@@ -267,8 +341,11 @@ mod tests {
 
     #[test]
     fn problem_is_sent_only_with_an_error() {
-        let snapshot = Snapshot::new(Status::Idle, false, true, Some(Problem::Offline), &[], None);
-        assert_eq!(snapshot.problem, None);
+        let idle = Condition {
+            problem: Some(Problem::Offline),
+            ..condition(Status::Idle)
+        };
+        assert_eq!(Snapshot::new(idle, &[], &[], None, None).problem, None);
     }
 
     #[test]
@@ -280,12 +357,17 @@ mod tests {
     #[test]
     fn serializes_in_the_shape_the_windows_read() {
         let sessions = [session("Spotify.exe", PlaybackStatus::Paused, "Song")];
+        let paused = Condition {
+            paused: true,
+            restored: true,
+            ..condition(Status::Paused)
+        };
+        let players = [known("Spotify.exe", "Spotify", true)];
         let json = serde_json::to_value(Snapshot::new(
-            Status::Paused,
-            true,
-            true,
-            None,
+            paused,
+            &players,
             &sessions,
+            Some(&sessions[0]),
             None,
         ));
         assert_eq!(

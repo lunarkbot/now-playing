@@ -9,6 +9,11 @@ const SENT = {
     restoreOnQuitOrSleep: true,
     leaveManualEdits: true,
     editCheck: 'every30s',
+    players: [
+        { appId: 'Spotify.exe', name: 'Spotify', allowed: true },
+        { appId: 'vlc.exe', name: 'vlc', allowed: false },
+    ],
+    musicOnly: false,
 };
 
 describe('parseSettings', () => {
@@ -23,6 +28,12 @@ describe('parseSettings', () => {
         ['restore missing', { ...SENT, restoreOnQuitOrSleep: undefined }],
         ['manual edits as a string', { ...SENT, leaveManualEdits: 'on' }],
         ['an unknown edit check', { ...SENT, editCheck: 'every5s' }],
+        ['music only missing', { ...SENT, musicOnly: undefined }],
+        ['players not a list', { ...SENT, players: {} }],
+        [
+            'a player without its allow flag',
+            { ...SENT, players: [{ appId: 'a', name: 'a' }] },
+        ],
     ])('refuses %s', (_, value) => {
         expect(parseSettings(value)).toBeInstanceOf(Error);
     });

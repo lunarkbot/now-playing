@@ -9,16 +9,17 @@ use tauri::async_runtime;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 
+use crate::apps;
 use crate::listening::{
     Change, Listening, Pacer, Status, Written, next_change, retry_delay, status,
 };
 use crate::media::smtc::{MediaError, Smtc};
-use crate::media::{AllowList, MediaSession, now_playing};
+use crate::media::{AllowList, MediaSession, current, is_browser, now_playing};
 use crate::power::PowerEvent;
 use crate::problem::Problem;
 use crate::profile::{self, ProfileError};
-use crate::settings::Settings;
-use crate::snapshot::{Broadcast, Snapshot};
+use crate::settings::{KnownPlayer, Settings, SettingsStore};
+use crate::snapshot::{Broadcast, Condition, Snapshot};
 use crate::state::{State, StateError, StateFile};
 use crate::telegram::{Bot, TelegramError, Update};
 use crate::token::{BotToken, TokenError};
@@ -84,12 +85,10 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Starts the engine on Tauri's async runtime, following the user's `settings`.
+    /// Starts the engine on Tauri's async runtime, following the user's settings in `store`
+    /// and adding the players it sees to them.
     #[must_use]
-    pub fn start(
-        settings: watch::Receiver<Settings>,
-        power: mpsc::UnboundedReceiver<PowerEvent>,
-    ) -> Self {
+    pub fn start(store: SettingsStore, power: mpsc::UnboundedReceiver<PowerEvent>) -> Self {
         let (stops, stop_requests) = mpsc::channel(1);
         let (publish, snapshot) = watch::channel(Snapshot::empty(None));
         let (paused, pause_requests) = watch::channel(false);
@@ -100,7 +99,7 @@ impl Engine {
             pause_requests,
             retry_requests,
             pause_control,
-            settings,
+            store,
             power,
             publish,
         ));
@@ -166,12 +165,13 @@ async fn run(
     mut pause_requests: watch::Receiver<bool>,
     mut retry_requests: watch::Receiver<u64>,
     pause_control: watch::Sender<bool>,
-    mut settings: watch::Receiver<Settings>,
+    store: SettingsStore,
     mut power: mpsc::UnboundedReceiver<PowerEvent>,
     publish: watch::Sender<Snapshot>,
 ) {
+    let mut settings = store.subscribe();
     let mut core = loop {
-        match Core::open(pause_control.clone()).await {
+        match Core::open(pause_control.clone(), store.clone()).await {
             Ok(core) => break core,
             Err(error) => {
                 eprintln!("Now Playing Status is idle: {error}");
@@ -280,7 +280,8 @@ struct Core {
     file: StateFile,
     state: State,
     smtc: Smtc,
-    allow: AllowList,
+    /// Where the players seen are added.
+    store: SettingsStore,
     /// The allowed players' sessions, as last read.
     sessions: Vec<MediaSession>,
     listening: Listening,
@@ -302,7 +303,10 @@ struct Core {
 }
 
 impl Core {
-    async fn open(pause_control: watch::Sender<bool>) -> Result<Self, StartError> {
+    async fn open(
+        pause_control: watch::Sender<bool>,
+        store: SettingsStore,
+    ) -> Result<Self, StartError> {
         let token = BotToken::load()?.ok_or(StartError::NoToken)?;
         let file = StateFile::in_app_data()?;
         let mut state = file.load()?;
@@ -320,7 +324,7 @@ impl Core {
             file,
             state,
             smtc: Smtc::connect().await?,
-            allow: AllowList::default(),
+            store,
             sessions: Vec::new(),
             listening: Listening::default(),
             paused: false,
@@ -344,12 +348,17 @@ impl Core {
             (Status::Broadcasting, Some(session), Some(bio)) => Some(Broadcast { session, bio }),
             _ => None,
         };
-        Snapshot::new(
+        let condition = Condition {
             status,
-            self.paused,
-            !self.saved(),
+            paused: self.paused,
+            restored: !self.saved(),
             problem,
+        };
+        Snapshot::new(
+            condition,
+            &self.settings.players,
             &self.sessions,
+            current(&self.sessions, self.settings.music_only),
             broadcast,
         )
     }
@@ -381,9 +390,11 @@ impl Core {
 
     async fn follow_playback(&mut self) {
         let now = Instant::now();
-        match self.smtc.sessions(&self.allow).await {
+        self.add_new_players();
+        match self.smtc.sessions(&self.settings.allow_list()).await {
             Ok(sessions) => {
-                self.listening.observe(now, now_playing(&sessions));
+                self.listening
+                    .observe(now, now_playing(&sessions, self.settings.music_only));
                 self.sessions = sessions;
             }
             // The players count as last read: a pause still puts the user's own bio back.
@@ -496,6 +507,34 @@ impl Core {
             Change::Restore => profile::restore(&self.bot, &self.file, &mut self.state)
                 .await
                 .map(|_| false),
+        }
+    }
+
+    /// Adds to the settings the players with a session they do not know yet, browsers left
+    /// out: the Sources tab lists every player seen. Spotify is allowed as it is added.
+    fn add_new_players(&self) {
+        let app_ids = match self.smtc.app_ids() {
+            Ok(app_ids) => app_ids,
+            Err(error) => {
+                eprintln!("{error}");
+                return;
+            }
+        };
+        let first_allowed = AllowList::default();
+        let found: Vec<KnownPlayer> = app_ids
+            .into_iter()
+            .filter(|app_id| !is_browser(app_id) && !self.settings.knows(app_id))
+            .map(|app_id| KnownPlayer {
+                name: apps::display_name(&app_id),
+                allowed: first_allowed.permits(&app_id),
+                app_id,
+            })
+            .collect();
+        if found.is_empty() {
+            return;
+        }
+        if let Err(error) = self.store.add_players(found) {
+            eprintln!("could not list the new players: {error}");
         }
     }
 

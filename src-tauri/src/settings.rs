@@ -2,12 +2,13 @@
 //! and the windows.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::sync::watch;
 
+use crate::media::AllowList;
 use crate::state::{StateError, app_data_dir, load_json, save_json};
 
 const FILE_NAME: &str = "settings.json";
@@ -57,6 +58,18 @@ impl EditCheck {
     }
 }
 
+/// A player the app has seen, and whether the user lets it be shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnownPlayer {
+    /// Its AppUserModelID.
+    pub app_id: String,
+    /// Its name as shown.
+    pub name: String,
+    /// Its sessions may be read and shown.
+    pub allowed: bool,
+}
+
 /// The settings. Sent to the windows and kept on disk as JSON, in camelCase; a field missing
 /// from the file takes its default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +85,10 @@ pub struct Settings {
     pub leave_manual_edits: bool,
     /// How often to look for such an edit.
     pub edit_check: EditCheck,
+    /// Every player the app has seen, browsers left out, in the order first seen.
+    pub players: Vec<KnownPlayer>,
+    /// Show only what a player marks as music.
+    pub music_only: bool,
 }
 
 impl Default for Settings {
@@ -82,6 +99,8 @@ impl Default for Settings {
             restore_on_quit_or_sleep: true,
             leave_manual_edits: true,
             edit_check: EditCheck::Every30s,
+            players: Vec::new(),
+            music_only: false,
         }
     }
 }
@@ -101,6 +120,8 @@ pub struct SettingsPatch {
     pub leave_manual_edits: Option<bool>,
     /// The new edit check.
     pub edit_check: Option<EditCheck>,
+    /// The new music-only switch.
+    pub music_only: Option<bool>,
 }
 
 /// Settings that could not be taken or kept.
@@ -150,6 +171,8 @@ impl Settings {
                 .unwrap_or(self.restore_on_quit_or_sleep),
             leave_manual_edits: patch.leave_manual_edits.unwrap_or(self.leave_manual_edits),
             edit_check: patch.edit_check.unwrap_or(self.edit_check),
+            music_only: patch.music_only.unwrap_or(self.music_only),
+            ..self
         }
     }
 
@@ -169,13 +192,36 @@ impl Settings {
     }
 }
 
-/// The settings in force: read at start, changed by the user, watched by the engine.
+impl Settings {
+    /// The players whose sessions may be read.
+    #[must_use]
+    pub fn allow_list(&self) -> AllowList {
+        AllowList::new(
+            self.players
+                .iter()
+                .filter(|player| player.allowed)
+                .map(|player| player.app_id.clone()),
+        )
+    }
+
+    /// Whether `app_id` is among the players seen; Windows compares ids ignoring case.
+    #[must_use]
+    pub fn knows(&self, app_id: &str) -> bool {
+        self.players
+            .iter()
+            .any(|player| player.app_id.eq_ignore_ascii_case(app_id))
+    }
+}
+
+/// The settings in force: read at start, changed by the user and the engine, watched by the
+/// engine and the windows. Clones share them.
+#[derive(Clone)]
 pub struct SettingsStore {
     path: PathBuf,
     current: watch::Sender<Settings>,
-    /// Held from reading the settings to telling the windows: changes apply one at a time,
-    /// in the order the windows hear of them.
-    updating: Mutex<()>,
+    /// Held from reading the settings to applying the change: changes apply one at a time,
+    /// each to the result of the last.
+    updating: Arc<Mutex<()>>,
 }
 
 impl SettingsStore {
@@ -197,7 +243,7 @@ impl SettingsStore {
         Ok(Self {
             path,
             current: watch::channel(settings).0,
-            updating: Mutex::new(()),
+            updating: Arc::new(Mutex::new(())),
         })
     }
 
@@ -213,23 +259,84 @@ impl SettingsStore {
         self.current.subscribe()
     }
 
-    /// Applies `patch` to the settings in force, checks, saves and applies the result, and
-    /// hands it to `announce` before the next change can start; returns it as kept.
+    /// Applies `patch` to the settings in force; returns them as kept.
     ///
     /// # Errors
     ///
     /// A [`SettingsError`] if the result does not pass [`Settings::checked`] or cannot be
     /// saved; the settings in force stay as they were.
-    pub fn update(
+    pub fn update(&self, patch: SettingsPatch) -> Result<Settings, SettingsError> {
+        self.change(|settings| {
+            *settings = settings.clone().patched(patch);
+            true
+        })
+    }
+
+    /// Adds the players in `found` the settings do not know yet.
+    ///
+    /// # Errors
+    ///
+    /// A [`SettingsError`] if the settings cannot be saved.
+    pub fn add_players(&self, found: Vec<KnownPlayer>) -> Result<Settings, SettingsError> {
+        self.change(|settings| {
+            let before = settings.players.len();
+            for player in found {
+                if !settings.knows(&player.app_id) {
+                    settings.players.push(player);
+                }
+            }
+            settings.players.len() != before
+        })
+    }
+
+    /// Lets the player `app_id` be shown, or not.
+    ///
+    /// # Errors
+    ///
+    /// A [`SettingsError`] if the settings cannot be saved.
+    pub fn set_player_allowed(
         &self,
-        patch: SettingsPatch,
-        announce: impl FnOnce(&Settings),
+        app_id: &str,
+        allowed: bool,
     ) -> Result<Settings, SettingsError> {
+        self.change(|settings| {
+            let mut changed = false;
+            for player in &mut settings.players {
+                if player.app_id.eq_ignore_ascii_case(app_id) && player.allowed != allowed {
+                    player.allowed = allowed;
+                    changed = true;
+                }
+            }
+            changed
+        })
+    }
+
+    /// Forgets the player `app_id`; it is listed again the next time it is seen.
+    ///
+    /// # Errors
+    ///
+    /// A [`SettingsError`] if the settings cannot be saved.
+    pub fn remove_player(&self, app_id: &str) -> Result<Settings, SettingsError> {
+        self.change(|settings| {
+            let before = settings.players.len();
+            settings
+                .players
+                .retain(|player| !player.app_id.eq_ignore_ascii_case(app_id));
+            settings.players.len() != before
+        })
+    }
+
+    /// Applies `edit` to the settings in force and, if it says they changed, checks, saves
+    /// and applies them, all before the next change can start.
+    fn change(&self, edit: impl FnOnce(&mut Settings) -> bool) -> Result<Settings, SettingsError> {
         let _updating = self.updating.lock().unwrap_or_else(PoisonError::into_inner);
-        let settings = self.current().patched(patch).checked()?;
+        let mut settings = self.current();
+        if !edit(&mut settings) {
+            return Ok(settings);
+        }
+        let settings = settings.checked()?;
         save_json(&self.path, &settings)?;
         self.current.send_replace(settings.clone());
-        announce(&settings);
         Ok(settings)
     }
 }
@@ -289,6 +396,8 @@ mod tests {
                 "restoreOnQuitOrSleep": true,
                 "leaveManualEdits": true,
                 "editCheck": "every30s",
+                "players": [],
+                "musicOnly": false,
             })
         );
     }
@@ -356,6 +465,7 @@ mod tests {
             restore_on_quit_or_sleep: false,
             leave_manual_edits: true,
             edit_check: EditCheck::Every60s,
+            ..Settings::default()
         };
         assert_eq!(
             edited.loaded(),
@@ -365,6 +475,7 @@ mod tests {
                 restore_on_quit_or_sleep: false,
                 leave_manual_edits: true,
                 edit_check: EditCheck::Every60s,
+                ..Settings::default()
             }
         );
     }
@@ -378,36 +489,97 @@ mod tests {
         assert_eq!(edited.loaded().bio_prefix, "♪");
     }
 
-    #[test]
-    fn saved_settings_load_back() {
-        let dir =
-            std::env::temp_dir().join(format!("now-playing-settings-test-{}", std::process::id()));
+    /// A store over a file of its own under the system temp dir.
+    fn scratch_store(name: &str) -> (SettingsStore, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "now-playing-settings-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join(FILE_NAME);
         let store = SettingsStore {
             path: path.clone(),
             current: watch::channel(Settings::default()).0,
-            updating: Mutex::new(()),
+            updating: Arc::new(Mutex::new(())),
         };
+        (store, path)
+    }
+
+    fn player(app_id: &str, allowed: bool) -> KnownPlayer {
+        KnownPlayer {
+            app_id: app_id.to_owned(),
+            name: app_id.to_owned(),
+            allowed,
+        }
+    }
+
+    #[test]
+    fn new_players_are_added_once_known_ones_kept_as_they_are() {
+        let (store, _) = scratch_store("add");
+        store
+            .add_players(vec![player("Spotify.exe", true)])
+            .unwrap();
+        let kept = store
+            .add_players(vec![player("SPOTIFY.EXE", false), player("vlc.exe", false)])
+            .unwrap();
+        assert_eq!(
+            kept.players,
+            vec![player("Spotify.exe", true), player("vlc.exe", false)]
+        );
+    }
+
+    #[test]
+    fn allowing_and_removing_a_player() {
+        let (store, _) = scratch_store("allow");
+        store
+            .add_players(vec![player("Spotify.exe", true), player("vlc.exe", false)])
+            .unwrap();
+        store.set_player_allowed("VLC.exe", true).unwrap();
+        let kept = store.remove_player("spotify.exe").unwrap();
+        assert_eq!(kept.players, vec![player("vlc.exe", true)]);
+        assert!(kept.allow_list().permits("vlc.exe"));
+        assert!(!kept.allow_list().permits("Spotify.exe"));
+    }
+
+    #[test]
+    fn a_patch_keeps_the_players() {
+        let (store, _) = scratch_store("patch-players");
+        store
+            .add_players(vec![player("Spotify.exe", true)])
+            .unwrap();
+        let kept = store
+            .update(SettingsPatch {
+                music_only: Some(true),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        assert_eq!(kept.players, vec![player("Spotify.exe", true)]);
+        assert!(kept.music_only);
+    }
+
+    #[test]
+    fn saved_settings_load_back() {
+        let (store, path) = scratch_store("load-back");
+        let dir = path.parent().unwrap().to_owned();
         let wanted = Settings {
             theme: Theme::Light,
             bio_prefix: "♪".to_owned(),
             restore_on_quit_or_sleep: false,
             leave_manual_edits: false,
             edit_check: EditCheck::TrackChange,
+            players: Vec::new(),
+            music_only: true,
         };
-        let mut announced = None;
         let patch = SettingsPatch {
             theme: Some(Theme::Light),
             bio_prefix: Some(" ♪ ".to_owned()),
             restore_on_quit_or_sleep: Some(false),
             leave_manual_edits: Some(false),
             edit_check: Some(EditCheck::TrackChange),
+            music_only: Some(true),
         };
-        let kept = store
-            .update(patch, |settings| announced = Some(settings.clone()))
-            .unwrap();
+        let kept = store.update(patch).unwrap();
         assert_eq!(kept, wanted);
-        assert_eq!(announced, Some(wanted.clone()));
         assert_eq!(store.current(), wanted);
         assert_eq!(load_json::<Settings>(&path).unwrap(), Some(wanted));
         let _ = std::fs::remove_dir_all(dir);

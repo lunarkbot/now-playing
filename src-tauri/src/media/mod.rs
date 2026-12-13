@@ -62,7 +62,8 @@ pub struct AllowList {
 }
 
 impl Default for AllowList {
-    /// Spotify only: the desktop installer and the Microsoft Store build.
+    /// The players allowed when first seen: Spotify only, the desktop installer and the
+    /// Microsoft Store build.
     fn default() -> Self {
         Self::new(
             [
@@ -105,10 +106,10 @@ impl AllowList {
 /// The session to broadcast: the first playing one with a title that is not a video or
 /// images.
 #[must_use]
-pub fn now_playing(sessions: &[MediaSession]) -> Option<&MediaSession> {
+pub fn now_playing(sessions: &[MediaSession], music_only: bool) -> Option<&MediaSession> {
     sessions.iter().find(|s| {
         s.status == PlaybackStatus::Playing
-            && is_listenable(s.kind)
+            && is_listenable(s.kind, music_only)
             && !s.track.title.trim().is_empty()
     })
 }
@@ -116,18 +117,50 @@ pub fn now_playing(sessions: &[MediaSession]) -> Option<&MediaSession> {
 /// The session to show: the one now playing, else one paused, if it has a title and is not a
 /// video or images.
 #[must_use]
-pub fn current(sessions: &[MediaSession]) -> Option<&MediaSession> {
+pub fn current(sessions: &[MediaSession], music_only: bool) -> Option<&MediaSession> {
     let shown = |status: PlaybackStatus| {
         sessions.iter().find(move |s| {
-            s.status == status && is_listenable(s.kind) && !s.track.title.trim().is_empty()
+            s.status == status
+                && is_listenable(s.kind, music_only)
+                && !s.track.title.trim().is_empty()
         })
     };
     shown(PlaybackStatus::Playing).or_else(|| shown(PlaybackStatus::Paused))
 }
 
-/// Only a kind the player states rules a session out: many players report none.
-fn is_listenable(kind: MediaKind) -> bool {
-    !matches!(kind, MediaKind::Video | MediaKind::Image)
+/// Without `music_only`, only a kind the player states rules a session out: many players
+/// report none. With it, only music passes, and a player that reports no kind never does.
+fn is_listenable(kind: MediaKind, music_only: bool) -> bool {
+    if music_only {
+        kind == MediaKind::Music
+    } else {
+        !matches!(kind, MediaKind::Video | MediaKind::Image)
+    }
+}
+
+/// The AppUserModelIDs of browsers, and the programs behind them. A browser is never listed
+/// among the players: its one id covers every tab, not just the music.
+const BROWSERS: [&str; 12] = [
+    "MSEdge",
+    "msedge.exe",
+    "Chrome",
+    "chrome.exe",
+    "Brave",
+    "brave.exe",
+    "308046B0AF4A39CB",
+    "firefox.exe",
+    "Opera",
+    "opera.exe",
+    "Vivaldi",
+    "vivaldi.exe",
+];
+
+/// Whether `app_id` is a browser the app knows.
+#[must_use]
+pub fn is_browser(app_id: &str) -> bool {
+    BROWSERS
+        .iter()
+        .any(|browser| browser.eq_ignore_ascii_case(app_id))
 }
 
 //region Unit Tests
@@ -202,7 +235,7 @@ mod tests {
             session("d", PlaybackStatus::Playing, "Later song"),
         ];
         assert_eq!(
-            now_playing(&sessions).map(|s| s.track.title.as_str()),
+            now_playing(&sessions, false).map(|s| s.track.title.as_str()),
             Some("Song")
         );
     }
@@ -214,7 +247,7 @@ mod tests {
             session("b", PlaybackStatus::Stopped, "Song"),
             session("c", PlaybackStatus::Changing, "Song"),
         ];
-        assert_eq!(now_playing(&sessions), None);
+        assert_eq!(now_playing(&sessions, false), None);
     }
 
     #[test]
@@ -223,7 +256,10 @@ mod tests {
             session("a", PlaybackStatus::Paused, "Paused song"),
             session("b", PlaybackStatus::Playing, "Song"),
         ];
-        assert_eq!(current(&sessions).map(|s| s.app_id.as_str()), Some("b"));
+        assert_eq!(
+            current(&sessions, false).map(|s| s.app_id.as_str()),
+            Some("b")
+        );
     }
 
     #[test]
@@ -235,13 +271,41 @@ mod tests {
             session("b", PlaybackStatus::Stopped, "Stopped song"),
             session("c", PlaybackStatus::Paused, "Paused song"),
         ];
-        assert_eq!(current(&sessions).map(|s| s.app_id.as_str()), Some("c"));
+        assert_eq!(
+            current(&sessions, false).map(|s| s.app_id.as_str()),
+            Some("c")
+        );
     }
 
     #[test]
     fn nothing_current_without_a_playing_or_paused_session() {
         let sessions = [session("a", PlaybackStatus::Stopped, "Song")];
-        assert_eq!(current(&sessions), None);
+        assert_eq!(current(&sessions, false), None);
+    }
+
+    #[test]
+    fn music_only_lets_only_music_through() {
+        let mut unknown = session("a", PlaybackStatus::Playing, "Episode");
+        unknown.kind = MediaKind::Unknown;
+        let song = session("b", PlaybackStatus::Playing, "Song");
+        let sessions = [unknown, song];
+        assert_eq!(
+            now_playing(&sessions, true).map(|s| s.app_id.as_str()),
+            Some("b")
+        );
+        assert_eq!(
+            current(&sessions[..1], true).map(|s| s.app_id.as_str()),
+            None
+        );
+    }
+
+    #[test]
+    fn browsers_are_known_in_any_case() {
+        assert!(is_browser("MSEdge"));
+        assert!(is_browser("CHROME.EXE"));
+        assert!(is_browser("308046B0AF4A39CB"));
+        assert!(!is_browser("Spotify.exe"));
+        assert!(!is_browser("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"));
     }
 
     #[test]
@@ -252,7 +316,7 @@ mod tests {
         images.kind = MediaKind::Image;
         let song = session("c", PlaybackStatus::Playing, "Song");
         assert_eq!(
-            now_playing(&[video, images, song]).map(|s| s.track.title.as_str()),
+            now_playing(&[video, images, song], false).map(|s| s.track.title.as_str()),
             Some("Song")
         );
     }
@@ -262,7 +326,7 @@ mod tests {
         let mut unknown = session("a", PlaybackStatus::Playing, "Song");
         unknown.kind = MediaKind::Unknown;
         assert_eq!(
-            now_playing(&[unknown]).map(|s| s.track.title.as_str()),
+            now_playing(&[unknown], false).map(|s| s.track.title.as_str()),
             Some("Song")
         );
     }

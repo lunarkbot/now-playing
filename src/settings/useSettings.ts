@@ -2,7 +2,11 @@ import { invoke } from '@tauri-apps/api/core';
 
 import { useLiveValue } from '@/lib/useLiveValue.ts';
 
-import { parseSettings, type Settings } from './settings.ts';
+import {
+    parseSettings,
+    type Settings,
+    type SettingsPatch,
+} from './settings.ts';
 
 /** The event `src-tauri/src/commands/settings.rs` sends to every window on a change. */
 const SETTINGS_EVENT = 'settings';
@@ -19,10 +23,23 @@ export function useSettings(): Settings | undefined {
  * `null` if refused. Only the fields given change, so two quick saves cannot undo each other.
  * Every window, this one too, also hears the settings kept as the settings event.
  */
-export function saveSettings(
-    patch: Partial<Settings>,
-): Promise<Settings | null> {
-    return invoke('set_settings', { patch }).then(
+export function saveSettings(patch: SettingsPatch): Promise<Settings | null> {
+    return keep(invoke('set_settings', { patch }));
+}
+
+/** Lets the player `appId` be shown, or not. */
+export function setPlayerAllowed(appId: string, allowed: boolean): void {
+    void keep(invoke('set_player_allowed', { appId, allowed }));
+}
+
+/** Forgets the player `appId` until it is seen again. */
+export function removePlayer(appId: string): void {
+    void keep(invoke('remove_player', { appId }));
+}
+
+/** The settings a command kept, or `null` if it was refused, which is logged. */
+function keep(answer: Promise<unknown>): Promise<Settings | null> {
+    return answer.then(
         (kept) => {
             const parsed = parseSettings(kept);
             if (parsed instanceof Error) {

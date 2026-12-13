@@ -2,7 +2,8 @@ import { type ReactNode, useState } from 'react';
 
 import { SegmentedControl } from '@/components/ui/segmented-control.tsx';
 import { Switch } from '@/components/ui/switch.tsx';
-import { cn } from '@/lib/utils.ts';
+
+import { Row, Section } from './layout.tsx';
 
 import {
     BIO_PREFIX_LIMIT,
@@ -10,7 +11,15 @@ import {
     type Settings,
     type Theme,
 } from './settings.ts';
+import { Sources } from './Sources.tsx';
 import { saveSettings } from './useSettings.ts';
+
+type Page = 'general' | 'sources';
+
+const PAGES: readonly { page: Page; label: string }[] = [
+    { page: 'general', label: 'General' },
+    { page: 'sources', label: 'Sources' },
+];
 
 const THEMES: readonly { value: Theme; label: string }[] = [
     { value: 'system', label: 'System' },
@@ -26,27 +35,51 @@ const EDIT_CHECKS: readonly { value: EditCheck; label: string }[] = [
 
 /** The Settings window: top tabs over the content, which scrolls when taller than the window. */
 export function SettingsWindow({ settings }: { settings: Settings }) {
+    const [page, setPage] = useState<Page>('general');
     return (
         <div className="flex h-screen flex-col">
             <nav
                 role="tablist"
                 className="flex items-center gap-0.5 px-8 pt-1.5 pb-2"
             >
-                <Tab active>General</Tab>
+                {PAGES.map((tab) => (
+                    <Tab
+                        key={tab.page}
+                        active={tab.page === page}
+                        onSelect={() => {
+                            setPage(tab.page);
+                        }}
+                    >
+                        {tab.label}
+                    </Tab>
+                ))}
             </nav>
             <main className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto border-t border-border bg-layer px-8 pt-7 pb-8">
-                <General settings={settings} />
+                {page === 'general' ? (
+                    <General settings={settings} />
+                ) : (
+                    <Sources settings={settings} />
+                )}
             </main>
         </div>
     );
 }
 
-function Tab({ active, children }: { active: boolean; children: ReactNode }) {
+function Tab({
+    active,
+    onSelect,
+    children,
+}: {
+    active: boolean;
+    onSelect: () => void;
+    children: ReactNode;
+}) {
     return (
         <button
             type="button"
             role="tab"
             aria-selected={active}
+            onClick={onSelect}
             className={
                 active
                     ? "relative h-9 rounded-[6px] px-3 text-[13.5px] font-semibold text-foreground after:absolute after:bottom-[3px] after:left-1/2 after:h-[3px] after:w-4 after:-translate-x-1/2 after:rounded-full after:bg-primary-line after:content-['']"
@@ -169,47 +202,5 @@ function BioPrefixInput({ prefix }: { prefix: string }) {
             }}
             className="h-9 w-24 min-w-0 rounded-md border border-input bg-card px-3 text-foreground outline-none focus-visible:border-primary-line"
         />
-    );
-}
-
-function Section({ title, children }: { title: string; children: ReactNode }) {
-    return (
-        <section className="flex flex-col gap-2">
-            <h2 className="text-[14px] font-semibold">{title}</h2>
-            <div className="rounded-lg border border-border bg-card">
-                {children}
-            </div>
-        </section>
-    );
-}
-
-function Row({
-    label,
-    description,
-    disabled = false,
-    children,
-}: {
-    label: string;
-    description: string;
-    disabled?: boolean;
-    children: ReactNode;
-}) {
-    return (
-        <div className="flex items-center gap-4 border-t border-border px-[18px] py-[14px] first:border-t-0">
-            <div className="flex min-w-0 flex-1 flex-col gap-px">
-                <span
-                    className={cn(
-                        'font-medium',
-                        disabled && 'text-muted-foreground',
-                    )}
-                >
-                    {label}
-                </span>
-                <span className="text-xs text-muted-foreground">
-                    {description}
-                </span>
-            </div>
-            {children}
-        </div>
     );
 }

@@ -1,6 +1,8 @@
 //! Now Playing Status: shows the music playing on this PC in the user's Telegram status.
 
 #[cfg(windows)]
+pub mod apps;
+#[cfg(windows)]
 pub mod commands;
 #[cfg(windows)]
 pub mod engine;
@@ -44,6 +46,8 @@ pub fn run() {
             commands::flyout::set_broadcasting_paused,
             commands::settings::get_settings,
             commands::settings::open_settings,
+            commands::settings::remove_player,
+            commands::settings::set_player_allowed,
             commands::settings::set_settings,
             commands::window::apply_window_backdrop,
             commands::window::reveal_window,
@@ -55,7 +59,8 @@ pub fn run() {
             if let Err(error) = power::watch(power_events) {
                 eprintln!("the bio will not be restored before sleep: {error}");
             }
-            let engine = engine::Engine::start(settings.subscribe(), power);
+            commands::settings::announce_changes(app.handle(), &settings);
+            let engine = engine::Engine::start(settings.clone(), power);
             let snapshot = engine.snapshot();
             // Before the windows: a page's first command may need them.
             app.manage(settings);

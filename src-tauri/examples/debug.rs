@@ -120,7 +120,7 @@ async fn watch() -> Result<(), CliError> {
     loop {
         match smtc.sessions(&allow).await {
             Ok(sessions) => {
-                let current = now_playing(&sessions).map(|session| session.track.clone());
+                let current = now_playing(&sessions, false).map(|session| session.track.clone());
                 if current != last {
                     match &current {
                         Some(track) => println!(

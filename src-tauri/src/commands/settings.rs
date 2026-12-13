@@ -1,6 +1,6 @@
 //! Commands of the Settings window.
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, async_runtime};
 
 use crate::settings::{Settings, SettingsError, SettingsPatch, SettingsStore};
 use crate::settings_window;
@@ -14,7 +14,7 @@ pub fn get_settings(store: State<'_, SettingsStore>) -> Settings {
     store.current()
 }
 
-/// Applies `patch` to the settings, saves them and tells every window; returns them as kept.
+/// Applies `patch` to the settings and saves them; returns them as kept.
 ///
 /// # Errors
 ///
@@ -23,14 +23,50 @@ pub fn get_settings(store: State<'_, SettingsStore>) -> Settings {
 // than borrowed, since an async command borrowing state expands to code clippy refuses.
 #[tauri::command]
 pub async fn set_settings(app: AppHandle, patch: SettingsPatch) -> Result<Settings, SettingsError> {
-    let store = app
-        .try_state::<SettingsStore>()
-        .ok_or(SettingsError::NotLoaded)?;
-    store.update(patch, |kept| {
-        if let Err(error) = app.emit(SETTINGS_EVENT, kept) {
-            eprintln!("could not send the windows the settings: {error}");
+    store(&app)?.update(patch)
+}
+
+/// Lets the player `app_id` be shown, or not; returns the settings as kept.
+///
+/// # Errors
+///
+/// A [`SettingsError`] if the settings cannot be saved.
+#[tauri::command]
+pub async fn set_player_allowed(
+    app: AppHandle,
+    app_id: String,
+    allowed: bool,
+) -> Result<Settings, SettingsError> {
+    store(&app)?.set_player_allowed(&app_id, allowed)
+}
+
+/// Forgets the player `app_id` until it is seen again; returns the settings as kept.
+///
+/// # Errors
+///
+/// A [`SettingsError`] if the settings cannot be saved.
+#[tauri::command]
+pub async fn remove_player(app: AppHandle, app_id: String) -> Result<Settings, SettingsError> {
+    store(&app)?.remove_player(&app_id)
+}
+
+fn store(app: &AppHandle) -> Result<State<'_, SettingsStore>, SettingsError> {
+    app.try_state::<SettingsStore>()
+        .ok_or(SettingsError::NotLoaded)
+}
+
+/// Sends every window the settings each time they change, whoever changed them.
+pub fn announce_changes(app: &AppHandle, store: &SettingsStore) {
+    let mut changes = store.subscribe();
+    let app = app.clone();
+    async_runtime::spawn(async move {
+        while changes.changed().await.is_ok() {
+            let settings = changes.borrow_and_update().clone();
+            if let Err(error) = app.emit(SETTINGS_EVENT, settings) {
+                eprintln!("could not send the windows the settings: {error}");
+            }
         }
-    })
+    });
 }
 
 /// Opens the Settings window, or brings it forward.
