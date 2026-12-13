@@ -2,8 +2,8 @@
  * What the page sends the bot once the owner allowed emoji status access.
  *
  * @remarks
- * The app reads exactly this string (`GRANTED` in `src-tauri/src/emoji_access.rs`); a Rust
- * test holds the two together.
+ * The app reads exactly this string (`GRANTED` in `src-tauri/src/emoji_access.rs`); a test
+ * in tools/invariants holds the two together.
  */
 export const ACCESS_GRANTED = 'emoji-status-access:allowed';
 
