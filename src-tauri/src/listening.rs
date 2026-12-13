@@ -76,6 +76,27 @@ pub fn next_change(wanted: Option<&str>, written: Option<&str>, saved: bool) -> 
     }
 }
 
+/// What this run knows the bio holds: the text it last wrote, or nothing known.
+#[derive(Debug, Default)]
+pub struct Written(Option<String>);
+
+impl Written {
+    /// The text this run last wrote, while it is known to be in the bio.
+    #[must_use]
+    pub fn text(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+
+    /// Records how `change` went. After a failure the bio is unknown: a write may have
+    /// landed, a restore may have put the bio back but not the emoji status.
+    pub fn record(&mut self, change: Change, succeeded: bool) {
+        self.0 = match change {
+            Change::Write(bio) if succeeded => Some(bio),
+            _ => None,
+        };
+    }
+}
+
 /// When the next profile write may go out.
 #[derive(Debug, Default)]
 pub struct Pacer {
@@ -96,9 +117,10 @@ impl Pacer {
 
     /// A write failed at `now`: waits [`RETRY_DELAY`], or longer when Telegram asks to.
     pub fn failed(&mut self, now: Instant, error: &ProfileError) {
-        let delay = retry_after(error).map_or(RETRY_DELAY, |asked| {
-            asked.clamp(RETRY_DELAY, MAX_RETRY_DELAY)
-        });
+        let delay = match error {
+            ProfileError::Telegram(error) => retry_delay(RETRY_DELAY, error),
+            _ => RETRY_DELAY,
+        };
         self.not_before = now.checked_add(delay);
     }
 
@@ -108,13 +130,16 @@ impl Pacer {
     }
 }
 
-fn retry_after(error: &ProfileError) -> Option<Duration> {
+/// How long to wait after a failed call: `base`, or longer when Telegram asks to, up to
+/// [`MAX_RETRY_DELAY`].
+#[must_use]
+pub fn retry_delay(base: Duration, error: &TelegramError) -> Duration {
     match error {
-        ProfileError::Telegram(TelegramError::Api {
+        TelegramError::Api {
             retry_after: Some(seconds),
             ..
-        }) => Some(Duration::from_secs(*seconds)),
-        _ => None,
+        } => Duration::from_secs(*seconds).clamp(base, MAX_RETRY_DELAY),
+        _ => base,
     }
 }
 
@@ -130,13 +155,17 @@ mod tests {
         }
     }
 
-    fn rate_limited(seconds: u64) -> ProfileError {
-        ProfileError::Telegram(TelegramError::Api {
+    fn rate_limit(seconds: u64) -> TelegramError {
+        TelegramError::Api {
             method: "setBusinessAccountBio",
             code: 429,
             description: "Too Many Requests".to_owned(),
             retry_after: Some(seconds),
-        })
+        }
+    }
+
+    fn rate_limited(seconds: u64) -> ProfileError {
+        ProfileError::Telegram(rate_limit(seconds))
     }
 
     #[test]
@@ -217,6 +246,38 @@ mod tests {
     }
 
     #[test]
+    fn failed_write_is_written_again_on_return_to_the_earlier_track() {
+        let mut written = Written::default();
+        written.record(Change::Write("🎧 A".to_owned()), true);
+        // The write of B may have landed even though it failed.
+        written.record(Change::Write("🎧 B".to_owned()), false);
+        assert_eq!(
+            next_change(Some("🎧 A"), written.text(), true),
+            Some(Change::Write("🎧 A".to_owned()))
+        );
+    }
+
+    #[test]
+    fn half_done_restore_writes_the_track_again_when_it_resumes() {
+        let mut written = Written::default();
+        written.record(Change::Write("🎧 A".to_owned()), true);
+        // The bio came back, the emoji status did not.
+        written.record(Change::Restore, false);
+        assert_eq!(
+            next_change(Some("🎧 A"), written.text(), true),
+            Some(Change::Write("🎧 A".to_owned()))
+        );
+    }
+
+    #[test]
+    fn successful_restore_forgets_the_text() {
+        let mut written = Written::default();
+        written.record(Change::Write("🎧 A".to_owned()), true);
+        written.record(Change::Restore, true);
+        assert_eq!(written.text(), None);
+    }
+
+    #[test]
     fn pacer_spaces_writes() {
         let start = Instant::now();
         let mut pacer = Pacer::default();
@@ -251,6 +312,22 @@ mod tests {
         let mut pacer = Pacer::default();
         pacer.failed(start, &rate_limited(u64::MAX));
         assert!(pacer.ready(start + MAX_RETRY_DELAY));
+    }
+
+    #[test]
+    fn retry_delay_is_the_base_without_a_rate_limit() {
+        let refused = TelegramError::Api {
+            method: "getUpdates",
+            code: 409,
+            description: "Conflict".to_owned(),
+            retry_after: None,
+        };
+        let base = Duration::from_secs(30);
+        assert_eq!(retry_delay(base, &refused), base);
+        assert_eq!(
+            retry_delay(base, &rate_limit(120)),
+            Duration::from_secs(120)
+        );
     }
 
     #[test]

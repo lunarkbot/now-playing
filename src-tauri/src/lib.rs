@@ -47,12 +47,15 @@ fn on_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     let Some(engine) = app.try_state::<engine::Engine>() else {
         return;
     };
-    // The exit waits until the user's own profile is back; the second request, made by
-    // `exit` below once it is, goes through.
-    if !engine.begin_stop() {
+    // Every exit request waits until the user's own profile is back; once it is, the request
+    // made by `exit` below goes through.
+    if engine.is_stopped() {
         return;
     }
     api.prevent_exit();
+    if !engine.begin_stop() {
+        return;
+    }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Some(engine) = app.try_state::<engine::Engine>() {

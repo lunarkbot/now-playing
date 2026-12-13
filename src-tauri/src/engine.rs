@@ -9,7 +9,7 @@ use tauri::async_runtime;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
 
-use crate::listening::{Change, Listening, Pacer, next_change};
+use crate::listening::{Change, Listening, Pacer, Written, next_change, retry_delay};
 use crate::media::smtc::{MediaError, Smtc};
 use crate::media::{AllowList, now_playing};
 use crate::profile;
@@ -36,6 +36,8 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 enum StartError {
     #[error("no bot token is stored")]
     NoToken,
+    #[error("no owner is bound yet")]
+    NoOwner,
     #[error(transparent)]
     Token(#[from] TokenError),
     #[error(transparent)]
@@ -55,6 +57,7 @@ enum Command {
 pub struct Engine {
     commands: mpsc::Sender<Command>,
     stopping: AtomicBool,
+    stopped: AtomicBool,
 }
 
 impl Engine {
@@ -66,12 +69,18 @@ impl Engine {
         Self {
             commands,
             stopping: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
         }
     }
 
     /// Marks the engine as stopping. Returns `false` if it already was.
     pub fn begin_stop(&self) -> bool {
         !self.stopping.swap(true, Ordering::SeqCst)
+    }
+
+    /// Whether [`Engine::stop`] has finished.
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
     }
 
     /// Puts the user's own profile back and stops the engine, waiting at most
@@ -82,6 +91,7 @@ impl Engine {
         if self.commands.send(Command::Stop(reply)).await.is_ok() {
             let _ = tokio::time::timeout(STOP_TIMEOUT, done).await;
         }
+        self.stopped.store(true, Ordering::SeqCst);
     }
 }
 
@@ -93,7 +103,7 @@ async fn run(mut commands: mpsc::Receiver<Command>) {
             return;
         }
     };
-    let (updates_sender, mut updates) = mpsc::channel(8);
+    let (updates_sender, mut updates) = mpsc::channel(1);
     let poller = async_runtime::spawn(poll_updates(
         Arc::clone(&core.bot),
         core.state.update_offset,
@@ -103,9 +113,10 @@ async fn run(mut commands: mpsc::Receiver<Command>) {
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
     loop {
+        // In this order: a stop must not wait behind another write, nor a changed Business
+        // connection behind a write that would use the old one.
         tokio::select! {
-            _ = tick.tick() => core.follow_playback().await,
-            Some(batch) = updates.recv() => core.apply_updates(batch),
+            biased;
             command = commands.recv() => {
                 poller.abort();
                 core.restore().await;
@@ -114,6 +125,11 @@ async fn run(mut commands: mpsc::Receiver<Command>) {
                 }
                 return;
             }
+            Some((batch, applied)) = updates.recv() => {
+                core.apply_updates(batch);
+                let _ = applied.send(());
+            }
+            _ = tick.tick() => core.follow_playback().await,
         }
     }
 }
@@ -127,8 +143,7 @@ struct Core {
     allow: AllowList,
     listening: Listening,
     pacer: Pacer,
-    /// The text this run last put into the bio.
-    written: Option<String>,
+    written: Written,
 }
 
 impl Core {
@@ -141,6 +156,10 @@ impl Core {
         if state.bot != previous {
             file.save(&state)?;
         }
+        // Polling now would take the owner's `/start` away from the binding.
+        if state.owner.is_none() {
+            return Err(StartError::NoOwner);
+        }
         Ok(Self {
             bot: Arc::new(Bot::new(&token)?),
             file,
@@ -149,7 +168,7 @@ impl Core {
             allow: AllowList::default(),
             listening: Listening::default(),
             pacer: Pacer::default(),
-            written: None,
+            written: Written::default(),
         })
     }
 
@@ -164,26 +183,23 @@ impl Core {
         };
         self.listening.observe(now, now_playing(&sessions));
         let wanted = self.listening.track().map(profile::bio_for_track);
-        let Some(change) = next_change(wanted.as_deref(), self.written.as_deref(), self.saved())
-        else {
+        let Some(change) = next_change(wanted.as_deref(), self.written.text(), self.saved()) else {
             return;
         };
         if !self.pacer.ready(now) {
             return;
         }
-        let result = match change {
-            Change::Write(bio) => profile::set_bio(&self.bot, &self.file, &mut self.state, &bio)
-                .await
-                .map(|()| Some(bio)),
+        let result = match &change {
+            Change::Write(bio) => {
+                profile::set_bio(&self.bot, &self.file, &mut self.state, bio).await
+            }
             Change::Restore => profile::restore(&self.bot, &self.file, &mut self.state)
                 .await
-                .map(|_| None),
+                .map(drop),
         };
+        self.written.record(change, result.is_ok());
         match result {
-            Ok(written) => {
-                self.written = written;
-                self.pacer.written(Instant::now());
-            }
+            Ok(()) => self.pacer.written(Instant::now()),
             Err(error) => {
                 eprintln!("could not update the profile: {error}");
                 self.pacer.failed(Instant::now(), &error);
@@ -194,7 +210,6 @@ impl Core {
     fn apply_updates(&mut self, batch: Vec<Update>) {
         let mut link_changed = false;
         for update in batch {
-            // An owner candidate is left alone: the user confirms one in the setup wizard.
             if let Some(Event::BusinessLinkChanged(_)) = updates::apply(&mut self.state, update) {
                 link_changed = true;
             }
@@ -222,22 +237,28 @@ impl Core {
     }
 }
 
+/// A batch of updates, and the sender to answer once the engine has applied and saved it.
+type Batch = (Vec<Update>, oneshot::Sender<()>);
+
 /// Long-polls the bot and hands each batch of updates to the engine, until the engine stops.
-async fn poll_updates(bot: Arc<Bot>, mut offset: Option<i64>, updates: mpsc::Sender<Vec<Update>>) {
+async fn poll_updates(bot: Arc<Bot>, mut offset: Option<i64>, updates: mpsc::Sender<Batch>) {
     loop {
         match bot.get_updates(offset, LONG_POLL).await {
             Ok(batch) => {
-                let Some(last) = batch.last() else {
+                let Some(next) = batch.last().map(|last| last.update_id + 1) else {
                     continue;
                 };
-                offset = Some(last.update_id + 1);
-                if updates.send(batch).await.is_err() {
+                // The next call confirms the batch to Telegram, which then drops it: wait until
+                // the engine has saved it, or a stop in between would lose it for good.
+                let (applied, saved) = oneshot::channel();
+                if updates.send((batch, applied)).await.is_err() || saved.await.is_err() {
                     return;
                 }
+                offset = Some(next);
             }
             Err(error) => {
                 eprintln!("{error}");
-                tokio::time::sleep(UPDATES_RETRY).await;
+                tokio::time::sleep(retry_delay(UPDATES_RETRY, &error)).await;
             }
         }
     }
