@@ -15,15 +15,25 @@ export function useSettings(): Settings | undefined {
 }
 
 /**
- * Asks Rust to keep `settings`; resolves to whether it did. Every window, this one too,
- * hears the settings kept as the settings event. A refusal is logged and changes nothing.
+ * Asks Rust to apply `patch` to the settings in force; resolves to the settings kept, or
+ * `null` if refused. Only the fields given change, so two quick saves cannot undo each other.
+ * Every window, this one too, also hears the settings kept as the settings event.
  */
-export function saveSettings(settings: Settings): Promise<boolean> {
-    return invoke('set_settings', { settings }).then(
-        () => true,
+export function saveSettings(
+    patch: Partial<Settings>,
+): Promise<Settings | null> {
+    return invoke('set_settings', { patch }).then(
+        (kept) => {
+            const parsed = parseSettings(kept);
+            if (parsed instanceof Error) {
+                console.error(`Ignored the saved settings: ${parsed.message}`);
+                return null;
+            }
+            return parsed;
+        },
         (error: unknown) => {
             console.error('Could not save the settings:', error);
-            return false;
+            return null;
         },
     );
 }

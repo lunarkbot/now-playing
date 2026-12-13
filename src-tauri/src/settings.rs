@@ -2,6 +2,7 @@
 //! and the windows.
 
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::sync::watch;
@@ -53,6 +54,19 @@ impl Default for Settings {
     }
 }
 
+/// A change to some of the settings: the fields left out keep their value. Applied to the
+/// settings in force, so two quick changes from the window cannot undo each other.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SettingsPatch {
+    /// The new color scheme.
+    pub theme: Option<Theme>,
+    /// The new bio prefix.
+    pub bio_prefix: Option<String>,
+    /// The new restore switch.
+    pub restore_on_quit_or_sleep: Option<bool>,
+}
+
 /// Settings that could not be taken or kept.
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
@@ -62,6 +76,9 @@ pub enum SettingsError {
     /// The settings file could not be written.
     #[error(transparent)]
     File(#[from] StateError),
+    /// The app has not read its settings yet.
+    #[error("the settings are not loaded yet")]
+    NotLoaded,
 }
 
 // A command's error reaches the window as its message.
@@ -85,12 +102,42 @@ impl Settings {
         }
         Ok(self)
     }
+
+    /// These settings with `patch` applied.
+    #[must_use]
+    pub fn patched(self, patch: SettingsPatch) -> Self {
+        Self {
+            theme: patch.theme.unwrap_or(self.theme),
+            bio_prefix: patch.bio_prefix.unwrap_or(self.bio_prefix),
+            restore_on_quit_or_sleep: patch
+                .restore_on_quit_or_sleep
+                .unwrap_or(self.restore_on_quit_or_sleep),
+        }
+    }
+
+    /// Settings read from the file, made to pass [`Settings::checked`]: an edit by hand that
+    /// does not would otherwise make every later save fail.
+    fn loaded(self) -> Self {
+        match self.clone().checked() {
+            Ok(settings) => settings,
+            Err(error) => {
+                eprintln!("using the default bio prefix: {error}");
+                Self {
+                    bio_prefix: DEFAULT_BIO_PREFIX.to_owned(),
+                    ..self
+                }
+            }
+        }
+    }
 }
 
 /// The settings in force: read at start, changed by the user, watched by the engine.
 pub struct SettingsStore {
     path: PathBuf,
     current: watch::Sender<Settings>,
+    /// Held from reading the settings to telling the windows: changes apply one at a time,
+    /// in the order the windows hear of them.
+    updating: Mutex<()>,
 }
 
 impl SettingsStore {
@@ -103,7 +150,7 @@ impl SettingsStore {
     pub fn open() -> Result<Self, StateError> {
         let path = app_data_dir()?.join(FILE_NAME);
         let settings = match load_json::<Settings>(&path) {
-            Ok(settings) => settings.unwrap_or_default(),
+            Ok(settings) => settings.unwrap_or_default().loaded(),
             Err(error) => {
                 eprintln!("using the default settings: {error}");
                 Settings::default()
@@ -112,6 +159,7 @@ impl SettingsStore {
         Ok(Self {
             path,
             current: watch::channel(settings).0,
+            updating: Mutex::new(()),
         })
     }
 
@@ -127,16 +175,23 @@ impl SettingsStore {
         self.current.subscribe()
     }
 
-    /// Checks, saves and applies `settings`, returning them as kept.
+    /// Applies `patch` to the settings in force, checks, saves and applies the result, and
+    /// hands it to `announce` before the next change can start; returns it as kept.
     ///
     /// # Errors
     ///
-    /// A [`SettingsError`] if they do not pass [`Settings::checked`] or cannot be saved; the
-    /// settings in force stay as they were.
-    pub fn set(&self, settings: Settings) -> Result<Settings, SettingsError> {
-        let settings = settings.checked()?;
+    /// A [`SettingsError`] if the result does not pass [`Settings::checked`] or cannot be
+    /// saved; the settings in force stay as they were.
+    pub fn update(
+        &self,
+        patch: SettingsPatch,
+        announce: impl FnOnce(&Settings),
+    ) -> Result<Settings, SettingsError> {
+        let _updating = self.updating.lock().unwrap_or_else(PoisonError::into_inner);
+        let settings = self.current().patched(patch).checked()?;
         save_json(&self.path, &settings)?;
         self.current.send_replace(settings.clone());
+        announce(&settings);
         Ok(settings)
     }
 }
@@ -219,6 +274,52 @@ mod tests {
     }
 
     #[test]
+    fn patch_changes_only_its_fields() {
+        let settings = Settings::default().patched(SettingsPatch {
+            theme: Some(Theme::Dark),
+            ..SettingsPatch::default()
+        });
+        assert_eq!(
+            settings,
+            Settings {
+                theme: Theme::Dark,
+                ..Settings::default()
+            }
+        );
+    }
+
+    #[test]
+    fn patch_with_an_unknown_field_is_refused() {
+        assert!(serde_json::from_str::<SettingsPatch>(r#"{"volume":3}"#).is_err());
+    }
+
+    #[test]
+    fn hand_edited_prefix_over_the_limit_falls_back_to_the_default() {
+        let edited = Settings {
+            theme: Theme::Light,
+            bio_prefix: "Now listening to:".to_owned(),
+            restore_on_quit_or_sleep: false,
+        };
+        assert_eq!(
+            edited.loaded(),
+            Settings {
+                theme: Theme::Light,
+                bio_prefix: DEFAULT_BIO_PREFIX.to_owned(),
+                restore_on_quit_or_sleep: false,
+            }
+        );
+    }
+
+    #[test]
+    fn loaded_prefix_is_trimmed() {
+        let edited = Settings {
+            bio_prefix: " ♪ ".to_owned(),
+            ..Settings::default()
+        };
+        assert_eq!(edited.loaded().bio_prefix, "♪");
+    }
+
+    #[test]
     fn saved_settings_load_back() {
         let dir =
             std::env::temp_dir().join(format!("now-playing-settings-test-{}", std::process::id()));
@@ -226,14 +327,24 @@ mod tests {
         let store = SettingsStore {
             path: path.clone(),
             current: watch::channel(Settings::default()).0,
+            updating: Mutex::new(()),
         };
         let wanted = Settings {
             theme: Theme::Light,
             bio_prefix: "♪".to_owned(),
             restore_on_quit_or_sleep: false,
         };
-        let kept = store.set(wanted.clone()).unwrap();
+        let mut announced = None;
+        let patch = SettingsPatch {
+            theme: Some(Theme::Light),
+            bio_prefix: Some(" ♪ ".to_owned()),
+            restore_on_quit_or_sleep: Some(false),
+        };
+        let kept = store
+            .update(patch, |settings| announced = Some(settings.clone()))
+            .unwrap();
         assert_eq!(kept, wanted);
+        assert_eq!(announced, Some(wanted.clone()));
         assert_eq!(store.current(), wanted);
         assert_eq!(load_json::<Settings>(&path).unwrap(), Some(wanted));
         let _ = std::fs::remove_dir_all(dir);

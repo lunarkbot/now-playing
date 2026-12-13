@@ -62,7 +62,7 @@ function General({ settings }: { settings: Settings }) {
                         value={settings.theme}
                         options={THEMES}
                         onValueChange={(theme) => {
-                            void saveSettings({ ...settings, theme });
+                            void saveSettings({ theme });
                         }}
                     />
                 </Row>
@@ -76,10 +76,7 @@ function General({ settings }: { settings: Settings }) {
                         label="Restore my bio"
                         checked={settings.restoreOnQuitOrSleep}
                         onCheckedChange={(restoreOnQuitOrSleep) => {
-                            void saveSettings({
-                                ...settings,
-                                restoreOnQuitOrSleep,
-                            });
+                            void saveSettings({ restoreOnQuitOrSleep });
                         }}
                     />
                 </Row>
@@ -89,10 +86,7 @@ function General({ settings }: { settings: Settings }) {
                     label="Bio prefix"
                     description="Shown before Artist — Title."
                 >
-                    <BioPrefixInput
-                        key={settings.bioPrefix}
-                        settings={settings}
-                    />
+                    <BioPrefixInput prefix={settings.bioPrefix} />
                 </Row>
             </Section>
         </>
@@ -100,20 +94,19 @@ function General({ settings }: { settings: Settings }) {
 }
 
 /**
- * Edits the prefix as typed, and saves it when the field is left or Enter is pressed. Keyed
- * by the prefix kept, so a save that comes back trimmed starts the field over.
+ * Edits the prefix as typed, and saves it when the field is left or Enter is pressed; the
+ * field then shows the prefix as kept, trimmed or, if refused, as it was.
  */
-function BioPrefixInput({ settings }: { settings: Settings }) {
-    const [draft, setDraft] = useState(settings.bioPrefix);
+function BioPrefixInput({ prefix }: { prefix: string }) {
+    const [draft, setDraft] = useState(prefix);
 
     const commit = () => {
-        if (draft === settings.bioPrefix) {
+        if (draft.trim() === prefix) {
+            setDraft(prefix);
             return;
         }
-        void saveSettings({ ...settings, bioPrefix: draft }).then((saved) => {
-            if (!saved) {
-                setDraft(settings.bioPrefix);
-            }
+        void saveSettings({ bioPrefix: draft }).then((kept) => {
+            setDraft(kept?.bioPrefix ?? prefix);
         });
     };
 

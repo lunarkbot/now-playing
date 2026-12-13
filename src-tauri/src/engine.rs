@@ -196,7 +196,8 @@ async fn run(
             biased;
             stop = stop_requests.recv() => {
                 poller.abort();
-                if core.settings.restore_on_quit_or_sleep {
+                // The settings as they are now: a change may still wait behind this branch.
+                if settings.borrow().restore_on_quit_or_sleep {
                     core.restore().await;
                 }
                 if let Some(reply) = stop {

@@ -27,7 +27,7 @@ export function useWindowBackdrop(scheme: ColorScheme): void {
             .catch(() => {
                 markFallback(true);
             })
-            .then(() => invoke('reveal_window'))
+            .then(() => (stale ? undefined : invoke('reveal_window')))
             .catch((error: unknown) => {
                 console.error('Could not show the window:', error);
             });

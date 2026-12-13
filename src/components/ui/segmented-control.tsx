@@ -27,7 +27,9 @@ export function SegmentedControl<T extends string>({
                         role="radio"
                         aria-checked={chosen}
                         onClick={() => {
-                            onValueChange(option.value);
+                            if (!chosen) {
+                                onValueChange(option.value);
+                            }
                         }}
                         className={cn(
                             'h-7 rounded-sm px-3 text-[12.5px] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring',
