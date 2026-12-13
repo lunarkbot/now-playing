@@ -143,10 +143,47 @@ pub async fn set_bio(
     let written = bot
         .set_business_account_bio(&connection_id, Some(bio))
         .await;
-    if took_copy && refused(&written) {
-        let _ = commit(file, state, |s| s.original_bio = None);
+    if written.is_err() {
+        // After a failure the bio holds the old text, or the new one if the call landed
+        // unseen: comparing against either could take the app's own text for a hand edit.
+        let _ = commit(file, state, |s| {
+            s.written_bio = None;
+            if took_copy && refused(&written) {
+                s.original_bio = None;
+            }
+        });
     }
-    Ok(written?)
+    written?;
+    commit(file, state, |s| s.written_bio = Some(bio.to_owned()))?;
+    Ok(())
+}
+
+/// Whether the user changed the bio by hand since the app last wrote it: it no longer holds
+/// the app's text. `false` while the app has no text of its own known to be there.
+///
+/// # Errors
+///
+/// A [`ProfileError`] if no owner is bound or the bio cannot be read.
+pub async fn bio_edited_by_hand(bot: &Bot, state: &State) -> Result<bool, ProfileError> {
+    let (Some(_), Some(written)) = (&state.original_bio, &state.written_bio) else {
+        return Ok(false);
+    };
+    let chat = bot.get_chat(owner(state)?).await?;
+    // Compared trimmed: Telegram may drop spaces at the ends of a bio it stores.
+    Ok(chat.bio.as_deref().map(str::trim) != Some(written.trim()))
+}
+
+/// Leaves the bio to the user: forgets the saved copy and the app's text, so the app
+/// neither writes over what they set nor puts the old bio back over it.
+///
+/// # Errors
+///
+/// A [`StateError`] if the state cannot be saved; the copy is then kept.
+pub fn hand_bio_over(file: &StateFile, state: &mut State) -> Result<(), StateError> {
+    commit(file, state, |s| {
+        s.original_bio = None;
+        s.written_bio = None;
+    })
 }
 
 /// Sets the owner's emoji status, saving the user's own first.
@@ -205,7 +242,10 @@ async fn restore_bio(bot: &Bot, file: &StateFile, state: &mut State) -> Result<b
     let connection_id = writable_link(state)?.connection_id.as_str();
     bot.set_business_account_bio(connection_id, original.bio.as_deref())
         .await?;
-    commit(file, state, |s| s.original_bio = None)?;
+    commit(file, state, |s| {
+        s.original_bio = None;
+        s.written_bio = None;
+    })?;
     Ok(true)
 }
 
@@ -292,6 +332,11 @@ mod tests {
         "getChat",
         r#"{"ok":true,"result":{"id":42,"type":"private","bio":"my own bio","emoji_status_custom_emoji_id":"111"}}"#,
     );
+    /// The owner's bio still holds the app's text.
+    const GET_CHAT_APP_BIO: (&str, &str) = (
+        "getChat",
+        r#"{"ok":true,"result":{"id":42,"type":"private","bio":"🎧 Song"}}"#,
+    );
     const OK: &str = r#"{"ok":true,"result":true}"#;
     const REFUSED: &str =
         r#"{"ok":false,"error_code":403,"description":"Forbidden: not enough rights"}"#;
@@ -362,6 +407,77 @@ mod tests {
             "{}",
             calls[2].1
         );
+    }
+
+    /// The state after the app wrote `🎧 Song` over the user's own bio.
+    fn written() -> State {
+        State {
+            original_bio: Some(OriginalBio {
+                bio: Some("my own bio".to_owned()),
+            }),
+            written_bio: Some("🎧 Song".to_owned()),
+            ..ready()
+        }
+    }
+
+    #[tokio::test]
+    async fn written_text_is_remembered_then_forgotten_on_restore() {
+        let api = fake_api::serve(&[GET_CHAT, ("setBusinessAccountBio", OK)]);
+        let file = writable("written");
+        let mut state = ready();
+        set_bio(&api.bot, &file, &mut state, "🎧 Song")
+            .await
+            .unwrap();
+        assert_eq!(state.written_bio.as_deref(), Some("🎧 Song"));
+        assert_eq!(file.load().unwrap().written_bio.as_deref(), Some("🎧 Song"));
+
+        restore(&api.bot, &file, &mut state).await.unwrap();
+        assert_eq!(state.written_bio, None);
+        assert_eq!(file.load().unwrap().written_bio, None);
+    }
+
+    #[tokio::test]
+    async fn failed_write_forgets_the_written_text() {
+        let api = fake_api::serve(&[("setBusinessAccountBio", REFUSED)]);
+        let file = writable("failed-written");
+        let mut state = written();
+        let result = set_bio(&api.bot, &file, &mut state, "🎧 Other").await;
+        assert!(result.is_err());
+        assert_eq!(state.written_bio, None);
+        assert!(state.original_bio.is_some(), "a copy taken earlier stays");
+    }
+
+    #[tokio::test]
+    async fn bio_holding_the_apps_text_is_not_a_hand_edit() {
+        let api = fake_api::serve(&[GET_CHAT_APP_BIO]);
+        assert!(!bio_edited_by_hand(&api.bot, &written()).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn bio_that_differs_from_the_apps_text_was_edited_by_hand() {
+        let api = fake_api::serve(&[GET_CHAT]);
+        assert!(bio_edited_by_hand(&api.bot, &written()).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn without_the_apps_text_known_nothing_is_read() {
+        let api = fake_api::serve(&[GET_CHAT]);
+        let state = State {
+            written_bio: None,
+            ..written()
+        };
+        assert!(!bio_edited_by_hand(&api.bot, &state).await.unwrap());
+        assert!(api.methods().is_empty());
+    }
+
+    #[tokio::test]
+    async fn handing_the_bio_over_forgets_the_copy() {
+        let file = writable("hand-over");
+        let mut state = written();
+        hand_bio_over(&file, &mut state).unwrap();
+        assert_eq!(state.original_bio, None);
+        assert_eq!(state.written_bio, None);
+        assert_eq!(file.load().unwrap().original_bio, None);
     }
 
     #[tokio::test]

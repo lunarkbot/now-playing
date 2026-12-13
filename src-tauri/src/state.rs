@@ -30,6 +30,9 @@ pub struct State {
     pub original_bio: Option<OriginalBio>,
     /// Present while the app's emoji status is set: the status to put back.
     pub original_emoji_status: Option<OriginalEmojiStatus>,
+    /// The text the app last put into the bio, while known to be there: a bio that differs
+    /// from it was changed by hand.
+    pub written_bio: Option<String>,
 }
 
 impl State {
@@ -47,6 +50,7 @@ impl State {
             bot: Some(bot),
             original_bio: self.original_bio.take(),
             original_emoji_status: self.original_emoji_status.take(),
+            written_bio: self.written_bio.take(),
             ..Self::default()
         };
         dropped
@@ -273,6 +277,7 @@ mod tests {
                     expires_at: Some(1_700_000_000),
                 }),
             }),
+            written_bio: Some("🎧 Song".to_owned()),
         }
     }
 
@@ -289,6 +294,7 @@ mod tests {
         let kept = sample();
         assert_eq!(state.original_bio, kept.original_bio);
         assert_eq!(state.original_emoji_status, kept.original_emoji_status);
+        assert_eq!(state.written_bio, kept.written_bio);
     }
 
     #[test]

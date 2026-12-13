@@ -15,7 +15,7 @@ use crate::listening::{
 use crate::media::smtc::{MediaError, Smtc};
 use crate::media::{AllowList, MediaSession, now_playing};
 use crate::problem::Problem;
-use crate::profile;
+use crate::profile::{self, ProfileError};
 use crate::settings::Settings;
 use crate::snapshot::{Broadcast, Snapshot};
 use crate::state::{State, StateError, StateFile};
@@ -85,11 +85,13 @@ impl Engine {
         let (stops, stop_requests) = mpsc::channel(1);
         let (publish, snapshot) = watch::channel(Snapshot::empty(None));
         let (paused, pause_requests) = watch::channel(false);
+        let pause_control = paused.clone();
         let (retries, retry_requests) = watch::channel(0);
         async_runtime::spawn(run(
             stop_requests,
             pause_requests,
             retry_requests,
+            pause_control,
             settings,
             publish,
         ));
@@ -154,11 +156,12 @@ async fn run(
     mut stop_requests: mpsc::Receiver<StopRequest>,
     mut pause_requests: watch::Receiver<bool>,
     mut retry_requests: watch::Receiver<u64>,
+    pause_control: watch::Sender<bool>,
     mut settings: watch::Receiver<Settings>,
     publish: watch::Sender<Snapshot>,
 ) {
     let mut core = loop {
-        match Core::open().await {
+        match Core::open(pause_control.clone()).await {
             Ok(core) => break core,
             Err(error) => {
                 eprintln!("Now Playing Status is idle: {error}");
@@ -245,6 +248,10 @@ struct Core {
     listening: Listening,
     /// The user paused broadcasting.
     paused: bool,
+    /// Pauses broadcasting as the user's own button does, when the engine decides to.
+    pause_control: watch::Sender<bool>,
+    /// When the bio was last read for a hand edit.
+    edit_checked: Instant,
     settings: Settings,
     pacer: Pacer,
     written: Written,
@@ -255,7 +262,7 @@ struct Core {
 }
 
 impl Core {
-    async fn open() -> Result<Self, StartError> {
+    async fn open(pause_control: watch::Sender<bool>) -> Result<Self, StartError> {
         let token = BotToken::load()?.ok_or(StartError::NoToken)?;
         let file = StateFile::in_app_data()?;
         let mut state = file.load()?;
@@ -277,6 +284,8 @@ impl Core {
             sessions: Vec::new(),
             listening: Listening::default(),
             paused: false,
+            pause_control,
+            edit_checked: Instant::now(),
             settings: Settings::default(),
             pacer: Pacer::default(),
             written: Written::default(),
@@ -342,6 +351,17 @@ impl Core {
             // The players count as last read: a pause still puts the user's own bio back.
             Err(error) => eprintln!("{error}"),
         }
+        // While paused the restore that follows checks for itself; reading the bio costs a
+        // call only while it carries the app's text.
+        if !self.paused
+            && let Some(interval) = self.settings.edit_check.interval()
+            && now.saturating_duration_since(self.edit_checked) >= interval
+        {
+            self.edit_checked = now;
+            if let Err(error) = self.leave_hand_edits().await {
+                eprintln!("could not read the bio for a hand edit: {error}");
+            }
+        }
         let wanted = self.wanted_bio();
         let Some(change) = next_change(wanted.as_deref(), self.written.text(), self.saved()) else {
             // Nothing is left to write, so an earlier failure no longer stands.
@@ -351,18 +371,11 @@ impl Core {
         if !self.pacer.ready(now) {
             return;
         }
-        let result = match &change {
-            Change::Write(bio) => {
-                profile::set_bio(&self.bot, &self.file, &mut self.state, bio).await
-            }
-            Change::Restore => profile::restore(&self.bot, &self.file, &mut self.state)
-                .await
-                .map(drop),
-        };
-        self.written.record(change, result.is_ok());
+        let result = self.apply(&change).await;
+        self.written.record(change, matches!(result, Ok(true)));
         self.write_problem = result.as_ref().err().map(Problem::of_profile);
         match result {
-            Ok(()) => self.pacer.written(Instant::now()),
+            Ok(_) => self.pacer.written(Instant::now()),
             Err(error) => {
                 eprintln!("could not update the profile: {error}");
                 self.pacer.failed(Instant::now(), &error);
@@ -390,8 +403,41 @@ impl Core {
         if !self.saved() {
             return;
         }
-        if let Err(error) = profile::restore(&self.bot, &self.file, &mut self.state).await {
+        if let Err(error) = self.apply(&Change::Restore).await {
             eprintln!("could not restore the profile: {error}");
+        }
+    }
+
+    /// When the user changed the bio by hand since the app last wrote it, and wants such edits
+    /// left alone: hands the bio over to them and pauses broadcasting until they resume it.
+    /// Returns whether it did.
+    async fn leave_hand_edits(&mut self) -> Result<bool, ProfileError> {
+        if !self.settings.leave_manual_edits
+            || !profile::bio_edited_by_hand(&self.bot, &self.state).await?
+        {
+            return Ok(false);
+        }
+        profile::hand_bio_over(&self.file, &mut self.state)?;
+        self.written = Written::default();
+        self.paused = true;
+        self.pause_control.send_replace(true);
+        Ok(true)
+    }
+
+    /// Makes `change`, unless the user changed the bio by hand since the app last wrote it:
+    /// then the bio is theirs, neither written over nor put back, and broadcasting pauses until
+    /// they resume it. Returns whether the app's text went into the bio.
+    async fn apply(&mut self, change: &Change) -> Result<bool, ProfileError> {
+        if self.leave_hand_edits().await? && matches!(change, Change::Write(_)) {
+            return Ok(false);
+        }
+        match change {
+            Change::Write(bio) => profile::set_bio(&self.bot, &self.file, &mut self.state, bio)
+                .await
+                .map(|()| true),
+            Change::Restore => profile::restore(&self.bot, &self.file, &mut self.state)
+                .await
+                .map(|_| false),
         }
     }
 

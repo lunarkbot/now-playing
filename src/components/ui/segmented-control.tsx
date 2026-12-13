@@ -6,17 +6,23 @@ export function SegmentedControl<T extends string>({
     options,
     onValueChange,
     label,
+    disabled = false,
 }: {
     value: T;
     options: readonly { value: T; label: string }[];
     onValueChange: (value: T) => void;
     label: string;
+    disabled?: boolean;
 }) {
     return (
         <div
             role="radiogroup"
             aria-label={label}
-            className="inline-flex shrink-0 gap-0.5 rounded-md bg-secondary p-0.5"
+            aria-disabled={disabled}
+            className={cn(
+                'inline-flex shrink-0 gap-0.5 rounded-md bg-secondary p-0.5',
+                disabled && 'opacity-40',
+            )}
         >
             {options.map((option) => {
                 const chosen = option.value === value;
@@ -26,6 +32,7 @@ export function SegmentedControl<T extends string>({
                         type="button"
                         role="radio"
                         aria-checked={chosen}
+                        disabled={disabled}
                         onClick={() => {
                             if (!chosen) {
                                 onValueChange(option.value);

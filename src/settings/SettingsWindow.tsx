@@ -2,14 +2,26 @@ import { type ReactNode, useState } from 'react';
 
 import { SegmentedControl } from '@/components/ui/segmented-control.tsx';
 import { Switch } from '@/components/ui/switch.tsx';
+import { cn } from '@/lib/utils.ts';
 
-import { BIO_PREFIX_LIMIT, type Settings, type Theme } from './settings.ts';
+import {
+    BIO_PREFIX_LIMIT,
+    type EditCheck,
+    type Settings,
+    type Theme,
+} from './settings.ts';
 import { saveSettings } from './useSettings.ts';
 
 const THEMES: readonly { value: Theme; label: string }[] = [
     { value: 'system', label: 'System' },
     { value: 'light', label: 'Light' },
     { value: 'dark', label: 'Dark' },
+];
+
+const EDIT_CHECKS: readonly { value: EditCheck; label: string }[] = [
+    { value: 'trackChange', label: 'Each track' },
+    { value: 'every30s', label: '30 s' },
+    { value: 'every60s', label: '60 s' },
 ];
 
 /** The Settings window: top tabs over the content, which scrolls when taller than the window. */
@@ -80,6 +92,33 @@ function General({ settings }: { settings: Settings }) {
                         }}
                     />
                 </Row>
+                <Row
+                    label="Leave my manual edits alone"
+                    description="If you change your bio or status yourself while music plays, Now Playing Status stays out of the way."
+                >
+                    <Switch
+                        label="Leave manual edits alone"
+                        checked={settings.leaveManualEdits}
+                        onCheckedChange={(leaveManualEdits) => {
+                            void saveSettings({ leaveManualEdits });
+                        }}
+                    />
+                </Row>
+                <Row
+                    label="Look for manual edits"
+                    description="Reads your bio between tracks too, so an edit pauses broadcasting sooner."
+                    disabled={!settings.leaveManualEdits}
+                >
+                    <SegmentedControl
+                        label="Look for manual edits"
+                        value={settings.editCheck}
+                        options={EDIT_CHECKS}
+                        disabled={!settings.leaveManualEdits}
+                        onValueChange={(editCheck) => {
+                            void saveSettings({ editCheck });
+                        }}
+                    />
+                </Row>
             </Section>
             <Section title="Bio">
                 <Row
@@ -143,16 +182,25 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 function Row({
     label,
     description,
+    disabled = false,
     children,
 }: {
     label: string;
     description: string;
+    disabled?: boolean;
     children: ReactNode;
 }) {
     return (
         <div className="flex items-center gap-4 border-t border-border px-[18px] py-[14px] first:border-t-0">
             <div className="flex min-w-0 flex-1 flex-col gap-px">
-                <span className="font-medium">{label}</span>
+                <span
+                    className={cn(
+                        'font-medium',
+                        disabled && 'text-muted-foreground',
+                    )}
+                >
+                    {label}
+                </span>
                 <span className="text-xs text-muted-foreground">
                     {description}
                 </span>

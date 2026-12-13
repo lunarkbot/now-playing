@@ -300,6 +300,7 @@ fn status() -> Result<(), CliError> {
         update_offset,
         original_bio,
         original_emoji_status,
+        written_bio,
     } = file.load()?;
     println!("state file:      {}", file.path().display());
     println!("token stored:    {}", BotToken::load()?.is_some());
@@ -309,6 +310,7 @@ fn status() -> Result<(), CliError> {
     println!("update offset:   {update_offset:?}");
     println!("saved bio:       {original_bio:?}");
     println!("saved status:    {original_emoji_status:?}");
+    println!("written bio:     {written_bio:?}");
     Ok(())
 }
 

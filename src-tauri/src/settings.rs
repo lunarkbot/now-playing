@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::sync::watch;
@@ -31,6 +32,31 @@ pub enum Theme {
     Dark,
 }
 
+/// How often the bio is read for a hand edit while it carries the app's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EditCheck {
+    /// Only when the app is about to write the next track or put the user's bio back.
+    TrackChange,
+    /// Every 30 seconds, as well.
+    #[default]
+    Every30s,
+    /// Every 60 seconds, as well.
+    Every60s,
+}
+
+impl EditCheck {
+    /// The time between reads beside the ones before each change; `None` for none.
+    #[must_use]
+    pub fn interval(self) -> Option<Duration> {
+        match self {
+            Self::TrackChange => None,
+            Self::Every30s => Some(Duration::from_secs(30)),
+            Self::Every60s => Some(Duration::from_secs(60)),
+        }
+    }
+}
+
 /// The settings. Sent to the windows and kept on disk as JSON, in camelCase; a field missing
 /// from the file takes its default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +68,10 @@ pub struct Settings {
     pub bio_prefix: String,
     /// Put the user's own bio and emoji status back when the app quits.
     pub restore_on_quit_or_sleep: bool,
+    /// When the user changes the bio by hand, leave it to them and pause broadcasting.
+    pub leave_manual_edits: bool,
+    /// How often to look for such an edit.
+    pub edit_check: EditCheck,
 }
 
 impl Default for Settings {
@@ -50,6 +80,8 @@ impl Default for Settings {
             theme: Theme::System,
             bio_prefix: DEFAULT_BIO_PREFIX.to_owned(),
             restore_on_quit_or_sleep: true,
+            leave_manual_edits: true,
+            edit_check: EditCheck::Every30s,
         }
     }
 }
@@ -65,6 +97,10 @@ pub struct SettingsPatch {
     pub bio_prefix: Option<String>,
     /// The new restore switch.
     pub restore_on_quit_or_sleep: Option<bool>,
+    /// The new manual-edits switch.
+    pub leave_manual_edits: Option<bool>,
+    /// The new edit check.
+    pub edit_check: Option<EditCheck>,
 }
 
 /// Settings that could not be taken or kept.
@@ -112,6 +148,8 @@ impl Settings {
             restore_on_quit_or_sleep: patch
                 .restore_on_quit_or_sleep
                 .unwrap_or(self.restore_on_quit_or_sleep),
+            leave_manual_edits: patch.leave_manual_edits.unwrap_or(self.leave_manual_edits),
+            edit_check: patch.edit_check.unwrap_or(self.edit_check),
         }
     }
 
@@ -223,6 +261,21 @@ mod tests {
         assert_eq!(settings.theme, Theme::System);
         assert_eq!(settings.bio_prefix, "🎧");
         assert!(settings.restore_on_quit_or_sleep);
+        assert!(settings.leave_manual_edits);
+        assert_eq!(settings.edit_check, EditCheck::Every30s);
+    }
+
+    #[test]
+    fn edit_check_intervals() {
+        assert_eq!(EditCheck::TrackChange.interval(), None);
+        assert_eq!(
+            EditCheck::Every30s.interval(),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(
+            EditCheck::Every60s.interval(),
+            Some(Duration::from_secs(60))
+        );
     }
 
     #[test]
@@ -234,6 +287,8 @@ mod tests {
                 "theme": "system",
                 "bioPrefix": "🎧",
                 "restoreOnQuitOrSleep": true,
+                "leaveManualEdits": true,
+                "editCheck": "every30s",
             })
         );
     }
@@ -299,6 +354,8 @@ mod tests {
             theme: Theme::Light,
             bio_prefix: "Now listening to:".to_owned(),
             restore_on_quit_or_sleep: false,
+            leave_manual_edits: true,
+            edit_check: EditCheck::Every60s,
         };
         assert_eq!(
             edited.loaded(),
@@ -306,6 +363,8 @@ mod tests {
                 theme: Theme::Light,
                 bio_prefix: DEFAULT_BIO_PREFIX.to_owned(),
                 restore_on_quit_or_sleep: false,
+                leave_manual_edits: true,
+                edit_check: EditCheck::Every60s,
             }
         );
     }
@@ -333,12 +392,16 @@ mod tests {
             theme: Theme::Light,
             bio_prefix: "♪".to_owned(),
             restore_on_quit_or_sleep: false,
+            leave_manual_edits: false,
+            edit_check: EditCheck::TrackChange,
         };
         let mut announced = None;
         let patch = SettingsPatch {
             theme: Some(Theme::Light),
             bio_prefix: Some(" ♪ ".to_owned()),
             restore_on_quit_or_sleep: Some(false),
+            leave_manual_edits: Some(false),
+            edit_check: Some(EditCheck::TrackChange),
         };
         let kept = store
             .update(patch, |settings| announced = Some(settings.clone()))
