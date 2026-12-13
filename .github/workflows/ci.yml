@@ -31,4 +31,7 @@ jobs:
       # `tauri::generate_context!` fails to compile while `frontendDist` does not exist.
       - name: Build the frontend
         run: pnpm build
+      # The Pages workflow builds it only from `main`; a broken build shows here first.
+      - name: Build the Mini App
+        run: pnpm run mini-app:build
       - run: just ci
