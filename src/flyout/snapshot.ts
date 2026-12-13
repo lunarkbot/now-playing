@@ -1,0 +1,100 @@
+/** What the app is doing. */
+export type Status = 'broadcasting' | 'idle' | 'paused' | 'error';
+
+/** What a player is doing. */
+export type PlayerState = 'playing' | 'paused' | 'idle';
+
+/** A track and the player it is in. */
+export interface ShownTrack {
+    readonly title: string;
+    /** Empty when the player reports none. */
+    readonly artist: string;
+    readonly player: string;
+}
+
+/** An allowed player and what it is doing. */
+export interface Player {
+    readonly name: string;
+    readonly state: PlayerState;
+}
+
+/** The engine as the windows show it: `Snapshot` in `src-tauri/src/snapshot.rs`. */
+export interface Snapshot {
+    readonly status: Status;
+    /** The track playing, or else one paused. */
+    readonly track: ShownTrack | null;
+    /** The text in the bio, while broadcasting. */
+    readonly bio: string | null;
+    readonly players: readonly Player[];
+}
+
+const STATUSES: readonly Status[] = ['broadcasting', 'idle', 'paused', 'error'];
+const PLAYER_STATES: readonly PlayerState[] = ['playing', 'paused', 'idle'];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseTrack(value: unknown): ShownTrack | null | Error {
+    if (value === null) {
+        return null;
+    }
+    if (!isRecord(value)) {
+        return new Error('track is neither an object nor null');
+    }
+    const { title, artist, player } = value;
+    if (
+        typeof title !== 'string' ||
+        typeof artist !== 'string' ||
+        typeof player !== 'string'
+    ) {
+        return new Error('track needs string title, artist and player');
+    }
+    return { title, artist, player };
+}
+
+function parsePlayer(value: unknown, index: number): Player | Error {
+    if (!isRecord(value)) {
+        return new Error(`players[${String(index)}] is not an object`);
+    }
+    const { name } = value;
+    const state = PLAYER_STATES.find((known) => known === value['state']);
+    if (typeof name !== 'string' || state === undefined) {
+        return new Error(
+            `players[${String(index)}] needs a string name and a known state`,
+        );
+    }
+    return { name, state };
+}
+
+/** The snapshot in `value`, or an Error naming the part of it that is not one. */
+export function parseSnapshot(value: unknown): Snapshot | Error {
+    if (!isRecord(value)) {
+        return new Error('the snapshot is not an object');
+    }
+    const status = STATUSES.find((known) => known === value['status']);
+    if (status === undefined) {
+        return new Error('status is not a known status');
+    }
+    const track = parseTrack(value['track']);
+    if (track instanceof Error) {
+        return track;
+    }
+    const { bio } = value;
+    if (bio !== null && typeof bio !== 'string') {
+        return new Error('bio is neither a string nor null');
+    }
+    const rawPlayers = value['players'];
+    if (!Array.isArray(rawPlayers)) {
+        return new Error('players is not an array');
+    }
+    const players: Player[] = [];
+    for (const [index, raw] of rawPlayers.entries()) {
+        const player = parsePlayer(raw, index);
+        if (player instanceof Error) {
+            return player;
+        }
+        players.push(player);
+    }
+    return { status, track, bio, players };
+}

@@ -1,0 +1,44 @@
+import { describe, expect, it } from 'vitest';
+
+import { parseSnapshot } from './snapshot.ts';
+
+/** The JSON `snapshot.rs` sends, as its serialization test pins it. */
+const SENT = {
+    status: 'broadcasting',
+    track: { title: 'Midnight City', artist: 'M83', player: 'Spotify' },
+    bio: '🎧 M83 — Midnight City',
+    players: [
+        { name: 'Spotify', state: 'playing' },
+        { name: 'vlc', state: 'idle' },
+    ],
+};
+
+describe('parseSnapshot', () => {
+    it('reads what the engine sends', () => {
+        expect(parseSnapshot(SENT)).toEqual(SENT);
+    });
+
+    it('reads a snapshot with nothing playing', () => {
+        const idle = { status: 'idle', track: null, bio: null, players: [] };
+        expect(parseSnapshot(idle)).toEqual(idle);
+    });
+
+    it.each([
+        ['a non-object', 'broadcasting'],
+        ['null', null],
+        ['an unknown status', { ...SENT, status: 'live' }],
+        [
+            'a track missing its player',
+            { ...SENT, track: { title: 'A', artist: 'B' } },
+        ],
+        ['a numeric bio', { ...SENT, bio: 22 }],
+        ['players missing', { ...SENT, players: undefined }],
+        [
+            'a player in an unknown state',
+            { ...SENT, players: [{ name: 'A', state: 'stopped' }] },
+        ],
+        ['a player without a name', { ...SENT, players: [{ state: 'idle' }] }],
+    ])('refuses %s', (_, value) => {
+        expect(parseSnapshot(value)).toBeInstanceOf(Error);
+    });
+});

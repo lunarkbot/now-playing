@@ -116,6 +116,18 @@ pub fn now_playing(sessions: &[MediaSession]) -> Option<&Track> {
         .map(|s| &s.track)
 }
 
+/// The session to show: the one now playing, else one paused, if it has a title and is not a
+/// video or images.
+#[must_use]
+pub fn current(sessions: &[MediaSession]) -> Option<&MediaSession> {
+    let shown = |status: PlaybackStatus| {
+        sessions.iter().find(move |s| {
+            s.status == status && is_listenable(s.kind) && !s.track.title.trim().is_empty()
+        })
+    };
+    shown(PlaybackStatus::Playing).or_else(|| shown(PlaybackStatus::Paused))
+}
+
 /// Only a kind the player states rules a session out: many players report none.
 fn is_listenable(kind: MediaKind) -> bool {
     !matches!(kind, MediaKind::Video | MediaKind::Image)
@@ -206,6 +218,33 @@ mod tests {
             session("c", PlaybackStatus::Changing, "Song"),
         ];
         assert_eq!(now_playing(&sessions), None);
+    }
+
+    #[test]
+    fn current_prefers_the_playing_session_to_a_paused_one() {
+        let sessions = [
+            session("a", PlaybackStatus::Paused, "Paused song"),
+            session("b", PlaybackStatus::Playing, "Song"),
+        ];
+        assert_eq!(current(&sessions).map(|s| s.app_id.as_str()), Some("b"));
+    }
+
+    #[test]
+    fn current_falls_back_to_a_paused_session() {
+        let mut video = session("a", PlaybackStatus::Paused, "Film");
+        video.kind = MediaKind::Video;
+        let sessions = [
+            video,
+            session("b", PlaybackStatus::Stopped, "Stopped song"),
+            session("c", PlaybackStatus::Paused, "Paused song"),
+        ];
+        assert_eq!(current(&sessions).map(|s| s.app_id.as_str()), Some("c"));
+    }
+
+    #[test]
+    fn nothing_current_without_a_playing_or_paused_session() {
+        let sessions = [session("a", PlaybackStatus::Stopped, "Song")];
+        assert_eq!(current(&sessions), None);
     }
 
     #[test]

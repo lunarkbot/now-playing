@@ -3,6 +3,8 @@
 
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
+
 use crate::media::Track;
 use crate::profile::ProfileError;
 use crate::telegram::TelegramError;
@@ -21,23 +23,29 @@ pub const RETRY_DELAY: Duration = Duration::from_secs(30);
 /// The longest wait a rate limit may impose: `retry_after` comes from the network.
 pub const MAX_RETRY_DELAY: Duration = Duration::from_secs(60 * 60);
 
-/// What the app is doing, as the tray shows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the app is doing, as the tray and the flyout show it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Status {
     /// A session is on and its track goes into the bio.
     Broadcasting,
     /// Nothing plays, or the app is not set up yet.
     Idle,
+    /// The user paused broadcasting: their own bio stays in place.
+    Paused,
     /// The bot cannot be reached or may not write the bio.
     Error,
 }
 
-/// The status, from whether a session is on, whether the last call to Telegram failed and
-/// whether the Business connection lets the bot write the bio.
+/// The status, from whether a session is on, whether the user paused broadcasting, whether
+/// the last call to Telegram failed and whether the Business connection lets the bot write
+/// the bio. An error wins: a pause still needs the user's own bio put back.
 #[must_use]
-pub fn status(in_session: bool, failing: bool, can_write_bio: bool) -> Status {
+pub fn status(in_session: bool, paused: bool, failing: bool, can_write_bio: bool) -> Status {
     if failing || !can_write_bio {
         Status::Error
+    } else if paused {
+        Status::Paused
     } else if in_session {
         Status::Broadcasting
     } else {
@@ -194,16 +202,23 @@ mod tests {
 
     #[test]
     fn status_follows_the_session() {
-        assert_eq!(status(true, false, true), Status::Broadcasting);
-        assert_eq!(status(false, false, true), Status::Idle);
+        assert_eq!(status(true, false, false, true), Status::Broadcasting);
+        assert_eq!(status(false, false, false, true), Status::Idle);
+    }
+
+    #[test]
+    fn pause_wins_over_a_session() {
+        assert_eq!(status(true, true, false, true), Status::Paused);
+        assert_eq!(status(false, true, false, true), Status::Paused);
     }
 
     #[test]
     fn failure_or_a_lost_bio_right_is_an_error_even_between_sessions() {
-        assert_eq!(status(true, true, true), Status::Error);
-        assert_eq!(status(false, true, true), Status::Error);
-        assert_eq!(status(true, false, false), Status::Error);
-        assert_eq!(status(false, false, false), Status::Error);
+        assert_eq!(status(true, false, true, true), Status::Error);
+        assert_eq!(status(false, false, true, true), Status::Error);
+        assert_eq!(status(true, false, false, false), Status::Error);
+        assert_eq!(status(false, false, false, false), Status::Error);
+        assert_eq!(status(false, true, true, true), Status::Error);
     }
 
     #[test]

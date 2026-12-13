@@ -4,9 +4,12 @@
 pub mod commands;
 #[cfg(windows)]
 pub mod engine;
+#[cfg(windows)]
+pub mod flyout;
 pub mod listening;
 pub mod media;
 pub mod profile;
+pub mod snapshot;
 pub mod state;
 pub mod telegram;
 pub mod token;
@@ -28,7 +31,11 @@ pub fn run() {
     #[cfg(windows)]
     let builder = builder
         .invoke_handler(tauri::generate_handler![
-            commands::window::apply_window_backdrop
+            commands::flyout::fit_flyout,
+            commands::flyout::get_snapshot,
+            commands::flyout::quit,
+            commands::flyout::set_broadcasting_paused,
+            commands::window::apply_window_backdrop,
         ])
         .setup(|app| {
             use tauri::Manager as _;
@@ -38,7 +45,8 @@ pub fn run() {
                 let _ = window_vibrancy::apply_mica(&window, None);
             }
             let engine = engine::Engine::start();
-            tray::create(app.handle(), engine.status())?;
+            flyout::create(app.handle(), engine.snapshot())?;
+            tray::create(app.handle(), engine.snapshot())?;
             app.manage(engine);
             Ok(())
         });

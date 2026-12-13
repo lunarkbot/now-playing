@@ -13,8 +13,9 @@ use crate::listening::{
     Change, Listening, Pacer, Status, Written, next_change, retry_delay, status,
 };
 use crate::media::smtc::{MediaError, Smtc};
-use crate::media::{AllowList, now_playing};
+use crate::media::{AllowList, MediaSession, now_playing};
 use crate::profile;
+use crate::snapshot::Snapshot;
 use crate::state::{State, StateError, StateFile};
 use crate::telegram::{Bot, TelegramError, Update};
 use crate::token::{BotToken, TokenError};
@@ -58,7 +59,8 @@ enum Command {
 /// A handle to the running engine.
 pub struct Engine {
     commands: mpsc::Sender<Command>,
-    status: watch::Receiver<Status>,
+    snapshot: watch::Receiver<Snapshot>,
+    paused: watch::Sender<bool>,
     stopping: AtomicBool,
     stopped: AtomicBool,
 }
@@ -68,20 +70,27 @@ impl Engine {
     #[must_use]
     pub fn start() -> Self {
         let (commands, receiver) = mpsc::channel(1);
-        let (publish, status) = watch::channel(Status::Idle);
-        async_runtime::spawn(run(receiver, publish));
+        let (publish, snapshot) = watch::channel(Snapshot::empty(Status::Idle));
+        let (paused, pause_requests) = watch::channel(false);
+        async_runtime::spawn(run(receiver, pause_requests, publish));
         Self {
             commands,
-            status,
+            snapshot,
+            paused,
             stopping: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
         }
     }
 
-    /// The engine's status, as it changes. It stops changing once the engine has ended.
+    /// The engine's snapshot, as it changes. It stops changing once the engine has ended.
     #[must_use]
-    pub fn status(&self) -> watch::Receiver<Status> {
-        self.status.clone()
+    pub fn snapshot(&self) -> watch::Receiver<Snapshot> {
+        self.snapshot.clone()
+    }
+
+    /// Pauses broadcasting, putting the user's own bio back, or resumes it.
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.send_replace(paused);
     }
 
     /// Marks the engine as stopping. Returns `false` if it already was.
@@ -106,12 +115,16 @@ impl Engine {
     }
 }
 
-async fn run(mut commands: mpsc::Receiver<Command>, publish: watch::Sender<Status>) {
+async fn run(
+    mut commands: mpsc::Receiver<Command>,
+    mut pause_requests: watch::Receiver<bool>,
+    publish: watch::Sender<Snapshot>,
+) {
     let mut core = match Core::open().await {
         Ok(core) => core,
         Err(error) => {
             if !matches!(error, StartError::NoToken | StartError::NoOwner) {
-                publish.send_replace(Status::Error);
+                publish.send_replace(Snapshot::empty(Status::Error));
             }
             eprintln!("Now Playing Status is idle: {error}");
             return;
@@ -140,13 +153,18 @@ async fn run(mut commands: mpsc::Receiver<Command>, publish: watch::Sender<Statu
                 }
                 return;
             }
+            Ok(()) = pause_requests.changed() => {
+                core.paused = *pause_requests.borrow_and_update();
+                core.pacer.reset();
+                core.follow_playback().await;
+            }
             Some((batch, applied)) = updates.recv() => {
                 core.apply_updates(batch);
                 let _ = applied.send(());
             }
             _ = tick.tick() => core.follow_playback().await,
         }
-        let next = core.status();
+        let next = core.snapshot();
         publish.send_if_modified(|current| {
             let changed = *current != next;
             *current = next;
@@ -162,7 +180,11 @@ struct Core {
     state: State,
     smtc: Smtc,
     allow: AllowList,
+    /// The allowed players' sessions, as last read.
+    sessions: Vec<MediaSession>,
     listening: Listening,
+    /// The user paused broadcasting.
+    paused: bool,
     pacer: Pacer,
     written: Written,
     /// The last profile write or restore failed.
@@ -191,7 +213,9 @@ impl Core {
             state,
             smtc: Smtc::connect().await?,
             allow: AllowList::default(),
+            sessions: Vec::new(),
             listening: Listening::default(),
+            paused: false,
             pacer: Pacer::default(),
             written: Written::default(),
             write_failing: false,
@@ -199,12 +223,22 @@ impl Core {
         })
     }
 
-    fn status(&self) -> Status {
-        status(
+    fn snapshot(&self) -> Snapshot {
+        let status = status(
             self.listening.track().is_some(),
+            self.paused,
             self.write_failing || self.poll_failing.load(Ordering::Relaxed),
             profile::can_write_bio(&self.state),
-        )
+        );
+        Snapshot::new(status, &self.sessions, self.wanted_bio())
+    }
+
+    /// The bio the profile should show: the session's track, unless broadcasting is paused.
+    fn wanted_bio(&self) -> Option<String> {
+        if self.paused {
+            return None;
+        }
+        self.listening.track().map(profile::bio_for_track)
     }
 
     async fn follow_playback(&mut self) {
@@ -217,7 +251,8 @@ impl Core {
             }
         };
         self.listening.observe(now, now_playing(&sessions));
-        let wanted = self.listening.track().map(profile::bio_for_track);
+        self.sessions = sessions;
+        let wanted = self.wanted_bio();
         let Some(change) = next_change(wanted.as_deref(), self.written.text(), self.saved()) else {
             // Nothing is left to write, so an earlier failure no longer stands.
             self.write_failing = false;

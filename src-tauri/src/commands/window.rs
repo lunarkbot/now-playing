@@ -1,8 +1,15 @@
 //! Commands about the calling window itself.
 
-/// Puts Mica behind the calling window, tinted for `dark`, and reports whether it took:
-/// `false` where Mica is unavailable (Windows 10), so the window paints a solid background.
+use crate::flyout;
+
+/// Puts the calling window's backdrop behind it and reports whether it took: Acrylic for the
+/// flyout, whose page tints it, Mica tinted for `dark` for the others. `false` where the
+/// material is unavailable (Mica on Windows 10), so the window paints a solid background.
 #[tauri::command]
 pub fn apply_window_backdrop(window: tauri::WebviewWindow, dark: bool) -> bool {
-    window_vibrancy::apply_mica(&window, Some(dark)).is_ok()
+    if window.label() == flyout::LABEL {
+        window_vibrancy::apply_acrylic(&window, None).is_ok()
+    } else {
+        window_vibrancy::apply_mica(&window, Some(dark)).is_ok()
+    }
 }

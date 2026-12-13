@@ -7,12 +7,14 @@ use std::time::Duration;
 use ico::IconDir;
 use tauri::async_runtime;
 use tauri::image::Image;
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Runtime};
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 
+use crate::flyout;
 use crate::listening::Status;
+use crate::snapshot::Snapshot;
 
 const TRAY_ID: &str = "main";
 const TOOLTIP: &str = "Now Playing Status";
@@ -40,21 +42,32 @@ struct Look {
     scale: f64,
 }
 
-/// Creates the tray icon and keeps it in step with the engine's `status`.
+/// Creates the tray icon and keeps it in step with the engine's status.
 ///
 /// # Errors
 ///
 /// A [`tauri::Error`] if the tray icon cannot be created.
 pub fn create<R: Runtime>(
     app: &AppHandle<R>,
-    mut status: watch::Receiver<Status>,
+    mut snapshot: watch::Receiver<Snapshot>,
 ) -> tauri::Result<()> {
-    let first = look(app, *status.borrow());
+    let first = look(app, snapshot.borrow().status);
     // Only the app keeps the tray icon: the copy that drops last removes it from the
     // taskbar, and a copy kept here would outlive the exit and leave a dead icon behind.
     TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(TOOLTIP)
         .icon(icon(first)?)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                rect,
+                ..
+            } = event
+            {
+                flyout::toggle(tray.app_handle(), rect);
+            }
+        })
         .build(app)?;
     let shown = Arc::new(Mutex::new(first));
     let app = app.clone();
@@ -65,10 +78,10 @@ pub fn create<R: Runtime>(
         let mut following = true;
         loop {
             tokio::select! {
-                changed = status.changed(), if following => following = changed.is_ok(),
+                changed = snapshot.changed(), if following => following = changed.is_ok(),
                 _ = poll.tick() => {}
             }
-            let current = *status.borrow();
+            let current = snapshot.borrow().status;
             let (main, shown) = (app.clone(), Arc::clone(&shown));
             // The tray icon is not thread-safe, and reading the monitor from here would block
             // this worker on the main thread: both happen there.
@@ -149,8 +162,13 @@ fn icon_file(status: Status, taskbar: Taskbar) -> &'static [u8] {
         (Status::Broadcasting, Taskbar::Light) => {
             include_bytes!("../icons/tray/tray-broadcasting-light.ico")
         }
-        (Status::Idle, Taskbar::Dark) => include_bytes!("../icons/tray/tray-idle-dark.ico"),
-        (Status::Idle, Taskbar::Light) => include_bytes!("../icons/tray/tray-idle-light.ico"),
+        // A pause shows as idle: the tray tells only whether the bio carries a track.
+        (Status::Idle | Status::Paused, Taskbar::Dark) => {
+            include_bytes!("../icons/tray/tray-idle-dark.ico")
+        }
+        (Status::Idle | Status::Paused, Taskbar::Light) => {
+            include_bytes!("../icons/tray/tray-idle-light.ico")
+        }
         (Status::Error, Taskbar::Dark) => include_bytes!("../icons/tray/tray-error-dark.ico"),
         (Status::Error, Taskbar::Light) => include_bytes!("../icons/tray/tray-error-light.ico"),
     }
