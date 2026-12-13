@@ -302,6 +302,17 @@ async fn bind() -> Result<(), CliError> {
 async fn emoji_access() -> Result<(), CliError> {
     let (bot, file, mut state) = session()?;
     let owner = state.owner.as_ref().ok_or(CliError::NoOwner)?.id;
+    // A grant left over from an earlier request would otherwise pass for the answer to this one.
+    loop {
+        let waiting = bot.get_updates(state.update_offset, Duration::ZERO).await?;
+        if waiting.is_empty() {
+            break;
+        }
+        for update in waiting {
+            updates::apply(&mut state, update);
+        }
+        file.save(&state)?;
+    }
     emoji_access::request(&bot, owner).await?;
     println!(
         "Sent. In the chat with your bot, tap \"Allow emoji status\" below the messages and \

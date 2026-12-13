@@ -35,7 +35,7 @@ just mini-app   # build the Mini App into mini-app/dist, as the Pages workflow d
 
 `just` hands the arguments to PowerShell, which acts on `|`, expands `%VAR%` and drops `"`. For text with those, call the CLI directly: `cargo run --manifest-path src-tauri/Cargo.toml --example debug -- set-bio "A | B"`.
 
-The state lives in `%APPDATA%\dev.lunarkbot.now-playing\state.json`. Stop the app before running `bind`: two programs polling the same bot make Telegram refuse one of them.
+The state lives in `%APPDATA%\dev.lunarkbot.now-playing\state.json`. Stop the app before running `bind` or `emoji-access`: two programs polling the same bot make Telegram refuse one of them.
 
 Contributor and agent rules: [AGENTS.md](AGENTS.md).
 
