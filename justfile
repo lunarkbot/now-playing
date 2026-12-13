@@ -39,9 +39,10 @@ lint:
 test:
     cargo test --manifest-path {{cargo_manifest}}
 
-# Type-check the app, then `vite.config.ts` and `tools/`, which the app's tsconfig leaves out.
+# Type-check the app, the Mini App, then the Vite configs and `tools/`, which neither covers.
 fe-typecheck:
     pnpm exec tsc --noEmit
+    pnpm exec tsc --noEmit -p mini-app
     pnpm exec tsc --noEmit -p tsconfig.node.json
 
 # ESLint; warnings fail.
@@ -81,6 +82,10 @@ dev:
 # `%VAR%` and drops `"`. For such text, run `cargo run --example debug -- …` directly.
 debug *args:
     cargo run --quiet --manifest-path {{cargo_manifest}} --example debug --% -- {{args}}
+
+# Build the Mini App into mini-app/dist, as the Pages workflow does.
+mini-app:
+    pnpm run mini-app:build
 
 # Release build with the installer.
 build:

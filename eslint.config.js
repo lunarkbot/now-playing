@@ -8,7 +8,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default defineConfig(
-    { ignores: ['dist', 'src-tauri', 'coverage'] },
+    { ignores: ['dist', 'mini-app/dist', 'src-tauri', 'coverage'] },
     {
         // The type-checked sets: the untyped ones cannot see an `any` that arrives
         // from a library's declarations, or a promise nobody awaits.

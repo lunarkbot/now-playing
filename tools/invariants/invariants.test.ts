@@ -416,8 +416,8 @@ describe('the repository', async () => {
             'src-tauri/src/lib.rs',
         );
         expect(capabilities.length).toBeGreaterThan(0);
-        expect(namedHosts(files).map(({ host }) => host)).toContain(
-            'localhost',
+        expect(namedHosts(files).map(({ host }) => host)).toEqual(
+            expect.arrayContaining(['localhost', 'telegram.org']),
         );
     });
 
