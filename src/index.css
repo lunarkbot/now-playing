@@ -1,12 +1,159 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:is(.dark, .dark *));
+
+/* Bundled: a web font from the network would be a host outside the budget. */
+@font-face {
+  font-family: 'Inter Variable';
+  src: url('./assets/fonts/InterVariable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
-  color-scheme: light dark;
-  font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
+  --radius: 0.625rem; /* 10px: cards */
+
+  /* Surfaces. `background` is the window (Mica shows through it in the app),
+     `layer` is the content area over Mica, `card` is a settings card. */
+  --background: #efefef;
+  --layer: #f8f8f8;
+  --card: #ffffff;
+  --card-foreground: #0a0a0a;
+  --popover: #f9f9f9; /* tray flyout; in the app it is Acrylic + a ~65% white wash */
+  --popover-foreground: #0a0a0a;
+  --well: #ffffff; /* inset block inside the flyout */
+
+  --foreground: #0a0a0a;
+  --secondary: #f0f0f0;
+  --secondary-foreground: #0a0a0a;
+  --muted: #f0f0f0;
+  --muted-foreground: #666666; /* 4.9:1 on --background */
+  --accent: rgba(0, 0, 0, 0.05); /* hover wash */
+  --accent-foreground: #0a0a0a;
+  --border: #e3e3e3;
+  --input: #cfcfcf;
+  --segmented-active: #ffffff;
+
+  /* Accent — lime. Fill takes dark ink text; text and the tab underline use the deeper shades. */
+  --primary: #84cc16;
+  --primary-foreground: #1a2e05;
+  --primary-hover: #76b813;
+  --primary-subtle: #eef9d2;
+  --primary-subtle-foreground: #3f6212;
+  --primary-line: #4d7c0f; /* active-tab underline, focus ring, accent text on light */
+
+  /* Error — the only other hue. Paused and idle are neutral. */
+  --destructive: #dc2626;
+  --error-subtle: #fdecec;
+  --error-subtle-foreground: #b42318;
+
+  --ring: var(--primary-line);
+
+  color-scheme: light;
 }
 
-body {
-  margin: 0;
+.dark {
+  --background: #1b1b1b;
+  --layer: #202020;
+  --card: #292929;
+  --card-foreground: #f5f5f5;
+  --popover: #272727;
+  --popover-foreground: #f5f5f5;
+  --well: #313131;
+
+  --foreground: #f5f5f5;
+  --secondary: #323232;
+  --secondary-foreground: #f5f5f5;
+  --muted: #323232;
+  --muted-foreground: #a6a6a6;
+  --accent: rgba(255, 255, 255, 0.07);
+  --accent-foreground: #f5f5f5;
+  --border: rgba(255, 255, 255, 0.09);
+  --input: rgba(255, 255, 255, 0.18);
+  --segmented-active: #454545;
+
+  --primary: #a3e635;
+  --primary-foreground: #1a2e05;
+  --primary-hover: #b4ee55;
+  --primary-subtle: #26350b;
+  --primary-subtle-foreground: #bef264;
+  --primary-line: #a3e635;
+
+  --destructive: #f87171;
+  --error-subtle: #3a1719;
+  --error-subtle-foreground: #fca5a5;
+
+  --ring: var(--primary-line);
+
+  color-scheme: dark;
 }
 
-.app {
-  padding: 24px;
+@theme inline {
+  --font-sans: 'Inter Variable', Inter, system-ui, sans-serif;
+  --font-sans--font-feature-settings: 'liga' 1, 'calt' 1;
+
+  --color-background: var(--background);
+  --color-layer: var(--layer);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-well: var(--well);
+  --color-foreground: var(--foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-segmented-active: var(--segmented-active);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-subtle: var(--primary-subtle);
+  --color-primary-subtle-foreground: var(--primary-subtle-foreground);
+  --color-primary-line: var(--primary-line);
+  --color-destructive: var(--destructive);
+  --color-error-subtle: var(--error-subtle);
+  --color-error-subtle-foreground: var(--error-subtle-foreground);
+  --color-ring: var(--ring);
+
+  --radius-sm: 5px; /* segmented option */
+  --radius-md: 7px; /* buttons, inputs, selects, segmented track */
+  --radius-lg: var(--radius); /* settings cards */
+  --radius-xl: 12px; /* emoji tiles */
+}
+
+@layer base {
+  /* 13px on `body`, not `:root`: Tailwind's spacing and the radii are in rem, sized for 16px. */
+  body {
+    font-size: 13px;
+    line-height: 1.45;
+    /* Transparent, so the window's Mica shows through. */
+    background-color: transparent;
+    color: var(--foreground);
+  }
+
+  /* Without Mica (Windows 10) the transparent window would be see-through. */
+  html.no-native-backdrop body {
+    background-color: var(--background);
+  }
+}
+
+@layer components {
+  /* The tint over the flyout's Acrylic; a solid surface where Acrylic is unavailable. */
+  .flyout-surface {
+    background-color: rgb(255 255 255 / 0.65);
+  }
+
+  .dark .flyout-surface {
+    background-color: rgb(0 0 0 / 0.22);
+  }
+
+  html.no-native-backdrop .flyout-surface {
+    background-color: var(--popover);
+  }
 }

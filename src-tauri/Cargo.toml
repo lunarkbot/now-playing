@@ -19,19 +19,39 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 # native-tls is SChannel on Windows: no C toolchain for a crypto provider, OS certificate store.
 # system-proxy: users who reach Telegram through the Windows proxy settings.
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "system-proxy"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+# Two instances would each write the bio and restore it over the other.
+tauri-plugin-single-instance = "2"
+# The engine's timers, channels and select over Tauri's own runtime; Tauri already builds it.
+tokio = { version = "1", features = ["macros", "sync", "time"] }
 
 [target.'cfg(windows)'.dependencies]
+# Reads the tray icon frames; already built for Tauri's own icons.
+ico = "0.6"
+# Reads the taskbar theme; already in the tree through reqwest.
+windows-registry = "0.6"
+# Mica behind the windows. Tauri's own `set_effects` drops the result, and without it the
+# window cannot tell that Mica is missing and paint a solid background instead.
+window-vibrancy = "0.8"
 keyring-core = "1"
 windows-native-keyring-store = "1"
 # The same version Tauri builds, so the crate compiles once.
-windows = { version = "0.62", features = ["Foundation", "Foundation_Collections", "Media_Control"] }
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media_Control",
+    # Readable names of the players, in apps.rs.
+    "ApplicationModel",
+    # The sleep notification, in power.rs.
+    "Win32_System_Power",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 # The debug CLI's runtime and the async tests.

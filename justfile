@@ -66,6 +66,12 @@ icons:
     pnpm exec tauri icon src-tauri/icons/icon.svg --output src-tauri/icons
     Remove-Item -Recurse -Force src-tauri/icons/android, src-tauri/icons/ios, src-tauri/icons/icon.icns, src-tauri/icons/StoreLogo.png, src-tauri/icons/64x64.png, src-tauri/icons/Square*Logo.png
 
+# Regenerate the tray icons from their SVG masters in src-tauri/icons/tray: one .ico per
+# master, with the 16, 20, 24, 32 and 48 px frames the tray picks from by display scale.
+[windows]
+tray-icons:
+    foreach ($svg in Get-ChildItem src-tauri/icons/tray/*.svg) { $frames = Join-Path $env:TEMP "now-playing-$($svg.BaseName)"; pnpm exec tauri icon $svg.FullName --output $frames --png '16,20,24,32,48' | Out-Null; if ($LASTEXITCODE) { exit $LASTEXITCODE }; node tools/icons/pack-ico.ts (Join-Path $svg.DirectoryName "$($svg.BaseName).ico") (16, 20, 24, 32, 48 | ForEach-Object { Join-Path $frames "$($_)x$($_).png" }); if ($LASTEXITCODE) { exit $LASTEXITCODE }; Remove-Item -Recurse -Force $frames }
+
 # Run the app with hot reload.
 dev:
     pnpm exec tauri dev

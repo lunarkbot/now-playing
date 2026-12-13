@@ -1,10 +1,30 @@
 //! Now Playing Status: shows the music playing on this PC in the user's Telegram status.
 
+#[cfg(windows)]
+pub mod apps;
+#[cfg(windows)]
+pub mod commands;
+#[cfg(windows)]
+pub mod engine;
+#[cfg(windows)]
+pub mod flyout;
+pub mod listening;
 pub mod media;
+#[cfg(windows)]
+pub mod players;
+#[cfg(windows)]
+pub mod power;
+pub mod problem;
 pub mod profile;
+pub mod settings;
+#[cfg(windows)]
+pub mod settings_window;
+pub mod snapshot;
 pub mod state;
 pub mod telegram;
 pub mod token;
+#[cfg(windows)]
+pub mod tray;
 pub mod updates;
 
 /// Builds the Tauri application and runs its event loop until the app exits.
@@ -15,8 +35,84 @@ pub fn run() {
     )]
     let context = tauri::generate_context!();
 
-    if let Err(error) = tauri::Builder::default().run(context) {
-        eprintln!("Now Playing Status failed to start: {error}");
-        std::process::exit(1);
+    // Two instances would each write the bio and restore it over the other.
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {}));
+    #[cfg(windows)]
+    let builder = builder
+        .invoke_handler(tauri::generate_handler![
+            commands::flyout::fit_flyout,
+            commands::flyout::get_snapshot,
+            commands::flyout::quit,
+            commands::flyout::retry,
+            commands::flyout::set_broadcasting_paused,
+            commands::settings::add_emoji,
+            commands::settings::get_settings,
+            commands::settings::open_settings,
+            commands::settings::remove_emoji,
+            commands::settings::remove_player,
+            commands::settings::set_emoji_picked,
+            commands::settings::set_fixed_emoji,
+            commands::settings::set_player_allowed,
+            commands::settings::set_settings,
+            commands::window::apply_window_backdrop,
+            commands::window::reveal_window,
+        ])
+        .setup(|app| {
+            use tauri::Manager as _;
+            let settings = settings::SettingsStore::open()?;
+            let (power_events, power) = tokio::sync::mpsc::unbounded_channel();
+            if let Err(error) = power::watch(power_events) {
+                eprintln!("the bio will not be restored before sleep: {error}");
+            }
+            commands::settings::announce_changes(app.handle(), &settings);
+            players::discover(settings.clone());
+            let engine = engine::Engine::start(settings.clone(), power);
+            let snapshot = engine.snapshot();
+            // Before the windows: a page's first command may need them.
+            app.manage(settings);
+            app.manage(engine);
+            flyout::create(app.handle(), snapshot.clone())?;
+            tray::create(app.handle(), snapshot)?;
+            Ok(())
+        });
+
+    match builder.build(context) {
+        Ok(app) => app.run(on_event),
+        Err(error) => {
+            eprintln!("Now Playing Status failed to start: {error}");
+            std::process::exit(1);
+        }
     }
 }
+
+#[cfg(windows)]
+fn on_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    use tauri::Manager as _;
+
+    let tauri::RunEvent::ExitRequested { api, code, .. } = event else {
+        return;
+    };
+    let Some(engine) = app.try_state::<engine::Engine>() else {
+        return;
+    };
+    // Every exit request waits until the user's own profile is back; once it is, the request
+    // made by `exit` below goes through.
+    if engine.is_stopped() {
+        return;
+    }
+    api.prevent_exit();
+    if !engine.begin_stop() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(engine) = app.try_state::<engine::Engine>() {
+            engine.stop().await;
+        }
+        app.exit(code.unwrap_or(0));
+    });
+}
+
+#[cfg(not(windows))]
+fn on_event(_app: &tauri::AppHandle, _event: tauri::RunEvent) {}

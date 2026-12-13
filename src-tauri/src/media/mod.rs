@@ -20,6 +20,19 @@ pub enum PlaybackStatus {
     Paused,
 }
 
+/// What a session plays, as the player reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    /// Music.
+    Music,
+    /// Video.
+    Video,
+    /// Images, such as a slideshow.
+    Image,
+    /// The player reports no kind, or one this build does not know.
+    Unknown,
+}
+
 /// A track as the player reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Track {
@@ -36,6 +49,8 @@ pub struct MediaSession {
     pub app_id: String,
     /// Whether it is playing.
     pub status: PlaybackStatus,
+    /// What it plays.
+    pub kind: MediaKind,
     /// What it has loaded.
     pub track: Track,
 }
@@ -47,7 +62,8 @@ pub struct AllowList {
 }
 
 impl Default for AllowList {
-    /// Spotify only: the desktop installer and the Microsoft Store build.
+    /// The players allowed when first seen: Spotify only, the desktop installer and the
+    /// Microsoft Store build.
     fn default() -> Self {
         Self::new(
             [
@@ -87,13 +103,106 @@ impl AllowList {
     }
 }
 
-/// The track to show: the first playing session's, if it has a title.
+/// The session to broadcast: the first playing one with a title whose kind passes
+/// [`is_listenable`].
 #[must_use]
-pub fn now_playing(sessions: &[MediaSession]) -> Option<&Track> {
-    sessions
-        .iter()
-        .find(|s| s.status == PlaybackStatus::Playing && !s.track.title.trim().is_empty())
-        .map(|s| &s.track)
+pub fn now_playing(sessions: &[MediaSession], music_only: bool) -> Option<&MediaSession> {
+    sessions.iter().find(|s| {
+        s.status == PlaybackStatus::Playing
+            && is_listenable(s.kind, music_only)
+            && !s.track.title.trim().is_empty()
+    })
+}
+
+/// The session to show: the one now playing, else one paused, if it has a title and its kind
+/// passes [`is_listenable`].
+#[must_use]
+pub fn current(sessions: &[MediaSession], music_only: bool) -> Option<&MediaSession> {
+    let shown = |status: PlaybackStatus| {
+        sessions.iter().find(move |s| {
+            s.status == status
+                && is_listenable(s.kind, music_only)
+                && !s.track.title.trim().is_empty()
+        })
+    };
+    shown(PlaybackStatus::Playing).or_else(|| shown(PlaybackStatus::Paused))
+}
+
+/// Without `music_only`, only a kind the player states rules a session out: many players
+/// report none. With it, only music passes, and a player that reports no kind never does.
+#[must_use]
+pub fn is_listenable(kind: MediaKind, music_only: bool) -> bool {
+    if music_only {
+        kind == MediaKind::Music
+    } else {
+        !matches!(kind, MediaKind::Video | MediaKind::Image)
+    }
+}
+
+/// Browsers by the id they give their media sessions. Chromium-based ones use their brand,
+/// sometimes followed by `.` and a suffix for the install, so a match is the name alone or
+/// the name and a suffix. A browser is never listed among the players: its one id covers
+/// every tab, not just the music.
+const BROWSER_IDS: [&str; 24] = [
+    "chrome",
+    "chromebeta",
+    "chromedev",
+    "chromecanary",
+    "chromium",
+    "msedge",
+    "msedgebeta",
+    "msedgedev",
+    "msedgecanary",
+    "brave",
+    "brave-browser",
+    "vivaldi",
+    "opera",
+    "opera gx",
+    "operastable",
+    "operabeta",
+    "operadeveloper",
+    "operagxstable",
+    "yandex",
+    "yandexbrowser",
+    "thorium",
+    // Firefox and Firefox Developer Edition, which name their sessions by a hash.
+    "308046b0af4a39cb",
+    "6f193ccc56814779",
+    // Arc, a packaged app: its publisher, then `.Arc_…`.
+    "thebrowsercompany",
+];
+
+/// The programs behind browsers, for those that name a session after their program.
+/// `browser.exe` is Yandex Browser's.
+const BROWSER_PROGRAMS: [&str; 15] = [
+    "chrome.exe",
+    "chromium.exe",
+    "msedge.exe",
+    "brave.exe",
+    "vivaldi.exe",
+    "opera.exe",
+    "browser.exe",
+    "thorium.exe",
+    "arc.exe",
+    "firefox.exe",
+    "waterfox.exe",
+    "librewolf.exe",
+    "floorp.exe",
+    "zen.exe",
+    "iexplore.exe",
+];
+
+/// Whether `app_id` belongs to a browser the app knows.
+#[must_use]
+pub fn is_browser(app_id: &str) -> bool {
+    let id = app_id.to_ascii_lowercase();
+    if BROWSER_PROGRAMS.contains(&id.as_str()) {
+        return true;
+    }
+    BROWSER_IDS.iter().any(|browser| {
+        id.strip_prefix(browser)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '_', '!']))
+    })
 }
 
 //region Unit Tests
@@ -105,6 +214,7 @@ mod tests {
         MediaSession {
             app_id: app_id.to_owned(),
             status,
+            kind: MediaKind::Music,
             track: Track {
                 title: title.to_owned(),
                 artist: "Artist".to_owned(),
@@ -167,7 +277,7 @@ mod tests {
             session("d", PlaybackStatus::Playing, "Later song"),
         ];
         assert_eq!(
-            now_playing(&sessions).map(|t| t.title.as_str()),
+            now_playing(&sessions, false).map(|s| s.track.title.as_str()),
             Some("Song")
         );
     }
@@ -179,7 +289,121 @@ mod tests {
             session("b", PlaybackStatus::Stopped, "Song"),
             session("c", PlaybackStatus::Changing, "Song"),
         ];
-        assert_eq!(now_playing(&sessions), None);
+        assert_eq!(now_playing(&sessions, false), None);
+    }
+
+    #[test]
+    fn current_prefers_the_playing_session_to_a_paused_one() {
+        let sessions = [
+            session("a", PlaybackStatus::Paused, "Paused song"),
+            session("b", PlaybackStatus::Playing, "Song"),
+        ];
+        assert_eq!(
+            current(&sessions, false).map(|s| s.app_id.as_str()),
+            Some("b")
+        );
+    }
+
+    #[test]
+    fn current_falls_back_to_a_paused_session() {
+        let mut video = session("a", PlaybackStatus::Paused, "Film");
+        video.kind = MediaKind::Video;
+        let sessions = [
+            video,
+            session("b", PlaybackStatus::Stopped, "Stopped song"),
+            session("c", PlaybackStatus::Paused, "Paused song"),
+        ];
+        assert_eq!(
+            current(&sessions, false).map(|s| s.app_id.as_str()),
+            Some("c")
+        );
+    }
+
+    #[test]
+    fn nothing_current_without_a_playing_or_paused_session() {
+        let sessions = [session("a", PlaybackStatus::Stopped, "Song")];
+        assert_eq!(current(&sessions, false), None);
+    }
+
+    #[test]
+    fn music_only_lets_only_music_through() {
+        let mut unknown = session("a", PlaybackStatus::Playing, "Episode");
+        unknown.kind = MediaKind::Unknown;
+        let song = session("b", PlaybackStatus::Playing, "Song");
+        let sessions = [unknown, song];
+        assert_eq!(
+            now_playing(&sessions, true).map(|s| s.app_id.as_str()),
+            Some("b")
+        );
+        assert_eq!(
+            current(&sessions[..1], true).map(|s| s.app_id.as_str()),
+            None
+        );
+    }
+
+    #[test]
+    fn browsers_are_known_in_any_case() {
+        for app_id in [
+            "MSEdge",
+            "CHROME.EXE",
+            "308046B0AF4A39CB",
+            "Opera",
+            "opera.exe",
+            "Opera GX",
+            "OperaStable",
+            "OperaGXStable",
+            "Vivaldi",
+            "Brave",
+            "Yandex",
+            "browser.exe",
+            "librewolf.exe",
+        ] {
+            assert!(is_browser(app_id), "{app_id}");
+        }
+    }
+
+    #[test]
+    fn a_browser_with_an_install_suffix_is_known() {
+        assert!(is_browser("Chrome.UserData.ABCDEF"));
+        assert!(is_browser("Vivaldi.XYZ123"));
+        assert!(is_browser("TheBrowserCompany.Arc_ttt1ap7aakyb4!Arc"));
+    }
+
+    #[test]
+    fn players_named_like_a_browser_are_not_taken_for_one() {
+        for app_id in [
+            "Spotify.exe",
+            "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
+            "Operator.exe",
+            "chromecast-player.exe",
+            "foobar2000.exe",
+            "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic",
+        ] {
+            assert!(!is_browser(app_id), "{app_id}");
+        }
+    }
+
+    #[test]
+    fn video_and_images_are_skipped() {
+        let mut video = session("a", PlaybackStatus::Playing, "Film");
+        video.kind = MediaKind::Video;
+        let mut images = session("b", PlaybackStatus::Playing, "Slideshow");
+        images.kind = MediaKind::Image;
+        let song = session("c", PlaybackStatus::Playing, "Song");
+        assert_eq!(
+            now_playing(&[video, images, song], false).map(|s| s.track.title.as_str()),
+            Some("Song")
+        );
+    }
+
+    #[test]
+    fn session_of_unknown_kind_plays() {
+        let mut unknown = session("a", PlaybackStatus::Playing, "Song");
+        unknown.kind = MediaKind::Unknown;
+        assert_eq!(
+            now_playing(&[unknown], false).map(|s| s.track.title.as_str()),
+            Some("Song")
+        );
     }
 }
 //endregion

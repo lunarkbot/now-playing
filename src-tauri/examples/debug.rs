@@ -8,16 +8,20 @@ use std::time::Duration;
 use now_playing_lib::media::smtc::{MediaError, Smtc};
 use now_playing_lib::media::{AllowList, now_playing};
 use now_playing_lib::profile::{self, ProfileError};
+use now_playing_lib::settings::DEFAULT_BIO_PREFIX;
 use now_playing_lib::state::{State, StateError, StateFile};
 use now_playing_lib::telegram::{Bot, CustomEmojiId, EmojiStatus, TelegramError};
 use now_playing_lib::token::{BotToken, TokenError};
 use now_playing_lib::updates::{self, Event};
+use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as SessionManager;
+use windows::Media::MediaPlaybackType;
 
 const USAGE: &str = "\
 Usage: just debug <command>
 
   sessions                     list media sessions; tracks only for apps on the allow-list
   watch                        print the allowed track and its bio whenever it changes
+  probe                        print every field the allowed players report, whenever it changes
   token                        read a bot token from stdin into Windows Credential Manager
   bind                         confirm the owner (/start) and wait for the Business connection
   status                       print the saved state
@@ -38,6 +42,8 @@ enum CliError {
     Io(#[from] io::Error),
     #[error(transparent)]
     Media(#[from] MediaError),
+    #[error("Windows media sessions could not be read: {0}")]
+    Windows(#[from] windows::core::Error),
     #[error(transparent)]
     Token(#[from] TokenError),
     #[error(transparent)]
@@ -72,6 +78,7 @@ async fn run(args: &[String]) -> Result<(), CliError> {
     match (command.as_str(), rest) {
         ("sessions", []) => sessions().await,
         ("watch", []) => watch().await,
+        ("probe", []) => probe().await,
         ("token", []) => token(),
         ("bind", []) => bind().await,
         ("status", []) => status(),
@@ -113,10 +120,13 @@ async fn watch() -> Result<(), CliError> {
     loop {
         match smtc.sessions(&allow).await {
             Ok(sessions) => {
-                let current = now_playing(&sessions).cloned();
+                let current = now_playing(&sessions, false).map(|session| session.track.clone());
                 if current != last {
                     match &current {
-                        Some(track) => println!("playing: {}", profile::bio_for_track(track)),
+                        Some(track) => println!(
+                            "playing: {}",
+                            profile::bio_for_track(track, DEFAULT_BIO_PREFIX)
+                        ),
                         None => println!("nothing playing"),
                     }
                     last = current;
@@ -125,6 +135,95 @@ async fn watch() -> Result<(), CliError> {
             Err(error) => eprintln!("error: {error}"),
         }
         tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+async fn probe() -> Result<(), CliError> {
+    let manager = SessionManager::RequestAsync()?.await?;
+    let allow = AllowList::default();
+    let mut last = String::new();
+    println!("Probing the allow-listed players. Ctrl+C to stop.");
+    loop {
+        match probe_report(&manager, &allow).await {
+            Ok(report) if report != last => {
+                println!("{report}");
+                last = report;
+            }
+            Ok(_) => {}
+            Err(error) => eprintln!("error: {error}"),
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+async fn probe_report(
+    manager: &SessionManager,
+    allow: &AllowList,
+) -> windows::core::Result<String> {
+    let mut report = String::new();
+    for session in manager.GetSessions()? {
+        let app_id = session.SourceAppUserModelId()?.to_string_lossy();
+        if !allow.permits(&app_id) {
+            continue;
+        }
+        let info = session.GetPlaybackInfo()?;
+        let controls = info.Controls()?;
+        let properties = session.TryGetMediaPropertiesAsync()?.await?;
+        let timeline = session.GetTimelineProperties()?;
+        let genres: Vec<String> = properties
+            .Genres()?
+            .into_iter()
+            .map(|genre| genre.to_string_lossy())
+            .collect();
+        let end_secs = timeline.EndTime()?.Duration / 10_000_000;
+        report.push_str(&format!(
+            "{app_id}\n\
+             \x20 status            {:?}\n\
+             \x20 title             {:?}\n\
+             \x20 subtitle          {:?}\n\
+             \x20 artist            {:?}\n\
+             \x20 album             {:?}\n\
+             \x20 album artist      {:?}\n\
+             \x20 track number      {} of {}\n\
+             \x20 genres            {genres:?}\n\
+             \x20 type (media)      {}\n\
+             \x20 type (playback)   {}\n\
+             \x20 rate              {:?}\n\
+             \x20 length            {}:{:02}\n\
+             \x20 controls          rate {} shuffle {} repeat {} next {} prev {} ff {} rew {}\n",
+            info.PlaybackStatus()?,
+            properties.Title()?.to_string_lossy(),
+            properties.Subtitle()?.to_string_lossy(),
+            properties.Artist()?.to_string_lossy(),
+            properties.AlbumTitle()?.to_string_lossy(),
+            properties.AlbumArtist()?.to_string_lossy(),
+            properties.TrackNumber()?,
+            properties.AlbumTrackCount()?,
+            playback_type(properties.PlaybackType().and_then(|value| value.Value())),
+            playback_type(info.PlaybackType().and_then(|value| value.Value())),
+            info.PlaybackRate().and_then(|value| value.Value()).ok(),
+            end_secs / 60,
+            end_secs % 60,
+            controls.IsPlaybackRateEnabled()?,
+            controls.IsShuffleEnabled()?,
+            controls.IsRepeatEnabled()?,
+            controls.IsNextEnabled()?,
+            controls.IsPreviousEnabled()?,
+            controls.IsFastForwardEnabled()?,
+            controls.IsRewindEnabled()?,
+        ));
+    }
+    Ok(report)
+}
+
+fn playback_type(value: windows::core::Result<MediaPlaybackType>) -> &'static str {
+    match value {
+        Ok(MediaPlaybackType::Music) => "music",
+        Ok(MediaPlaybackType::Video) => "video",
+        Ok(MediaPlaybackType::Image) => "image",
+        Ok(MediaPlaybackType::Unknown) => "unknown",
+        Ok(_) => "newer than this build",
+        Err(_) => "not reported",
     }
 }
 
@@ -201,6 +300,8 @@ fn status() -> Result<(), CliError> {
         update_offset,
         original_bio,
         original_emoji_status,
+        written_bio,
+        written_emoji_status,
     } = file.load()?;
     println!("state file:      {}", file.path().display());
     println!("token stored:    {}", BotToken::load()?.is_some());
@@ -210,6 +311,8 @@ fn status() -> Result<(), CliError> {
     println!("update offset:   {update_offset:?}");
     println!("saved bio:       {original_bio:?}");
     println!("saved status:    {original_emoji_status:?}");
+    println!("written bio:     {written_bio:?}");
+    println!("written status:  {written_emoji_status:?}");
     Ok(())
 }
 

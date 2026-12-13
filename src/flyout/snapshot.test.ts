@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+
+import { parseSnapshot } from './snapshot.ts';
+
+/** The JSON `snapshot.rs` sends, as its serialization test pins it. */
+const SENT = {
+    status: 'broadcasting',
+    paused: false,
+    restored: false,
+    problem: null,
+    track: { title: 'Midnight City', artist: 'M83', player: 'Spotify' },
+    bio: '🎧 M83 — Midnight City',
+    emojiStatus: {
+        customEmojiId: '5368324170671202286',
+        expiresAt: 1700000600,
+    },
+    players: [
+        { name: 'Spotify', state: 'playing' },
+        { name: 'vlc', state: 'idle' },
+    ],
+};
+
+describe('parseSnapshot', () => {
+    it('reads what the engine sends', () => {
+        expect(parseSnapshot(SENT)).toEqual(SENT);
+    });
+
+    it('reads a snapshot in error', () => {
+        const error = {
+            ...SENT,
+            status: 'error',
+            problem: 'tokenRejected',
+            bio: null,
+            emojiStatus: null,
+        };
+        expect(parseSnapshot(error)).toEqual(error);
+    });
+
+    it('reads a snapshot with nothing playing', () => {
+        const idle = {
+            status: 'idle',
+            paused: false,
+            restored: true,
+            problem: null,
+            track: null,
+            bio: null,
+            emojiStatus: null,
+            players: [],
+        };
+        expect(parseSnapshot(idle)).toEqual(idle);
+    });
+
+    it.each([
+        ['a non-object', 'broadcasting'],
+        ['null', null],
+        ['an unknown status', { ...SENT, status: 'live' }],
+        [
+            'a track missing its player',
+            { ...SENT, track: { title: 'A', artist: 'B' } },
+        ],
+        ['a numeric bio', { ...SENT, bio: 22 }],
+        ['emoji status missing', { ...SENT, emojiStatus: undefined }],
+        [
+            'an emoji status without its expiry',
+            { ...SENT, emojiStatus: { customEmojiId: '1' } },
+        ],
+        [
+            'an emoji status with a numeric id',
+            { ...SENT, emojiStatus: { customEmojiId: 1, expiresAt: 2 } },
+        ],
+        ['paused missing', { ...SENT, paused: undefined }],
+        ['restored as a string', { ...SENT, restored: 'yes' }],
+        ['an unknown problem', { ...SENT, status: 'error', problem: 'down' }],
+        ['problem missing', { ...SENT, problem: undefined }],
+        ['players missing', { ...SENT, players: undefined }],
+        [
+            'a player in an unknown state',
+            { ...SENT, players: [{ name: 'A', state: 'stopped' }] },
+        ],
+        ['a player without a name', { ...SENT, players: [{ state: 'idle' }] }],
+    ])('refuses %s', (_, value) => {
+        expect(parseSnapshot(value)).toBeInstanceOf(Error);
+    });
+});

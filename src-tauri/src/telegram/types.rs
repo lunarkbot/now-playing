@@ -152,7 +152,8 @@ pub struct CustomEmojiId(String);
 pub struct InvalidCustomEmojiId;
 
 impl CustomEmojiId {
-    /// Parses an id, ignoring the whitespace around it that a paste often brings.
+    /// Parses an id, ignoring the whitespace around it that a paste often brings, and writes it
+    /// without leading zeros, as Telegram does: ids are compared as text.
     ///
     /// # Errors
     ///
@@ -160,13 +161,15 @@ impl CustomEmojiId {
     pub fn parse(text: &str) -> Result<Self, InvalidCustomEmojiId> {
         let id = text.trim();
         // Telegram reads a malformed id as 0 and clears the status, answering success.
-        let valid =
-            id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<i64>().is_ok_and(|n| n > 0);
-        if valid {
-            Ok(Self(id.to_owned()))
-        } else {
-            Err(InvalidCustomEmojiId)
-        }
+        let number = id
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| id.parse::<i64>().ok())
+            .flatten()
+            .filter(|&n| n > 0);
+        number
+            .map(|n| Self(n.to_string()))
+            .ok_or(InvalidCustomEmojiId)
     }
 
     /// The id as Telegram takes it.
@@ -289,9 +292,27 @@ mod tests {
                 .as_str(),
             "5368324170671202286"
         );
-        for text in ["", "0", "-5", "+5", "🎧", "12a", "99999999999999999999"] {
+        for text in [
+            "",
+            "0",
+            "00",
+            "-5",
+            "+5",
+            "🎧",
+            "12a",
+            "99999999999999999999",
+        ] {
             assert!(CustomEmojiId::parse(text).is_err(), "accepted {text:?}");
         }
+    }
+
+    #[test]
+    fn custom_emoji_id_loses_its_leading_zeros() {
+        assert_eq!(
+            CustomEmojiId::parse("0123").unwrap(),
+            CustomEmojiId::parse("123").unwrap()
+        );
+        assert_eq!(CustomEmojiId::parse("0123").unwrap().as_str(), "123");
     }
 
     #[test]

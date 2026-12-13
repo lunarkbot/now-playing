@@ -33,7 +33,7 @@ Do not invent file paths, types or dependency versions. Before proposing a chang
 **Rust**
 
 - No `unwrap()` / `expect()` outside tests: `clippy::unwrap_used`, `clippy::expect_used` and `disallowed_methods` deny them.
-- No `unsafe`: `unsafe_code` is denied. Adding one is a discussion, not a commit.
+- No `unsafe`: `unsafe_code` is denied. Adding one is a discussion, not a commit. The one agreed exception: `src-tauri/src/power.rs` registers for the sleep notification (`PowerRegisterSuspendResumeNotification`, which Tauri and WinRT do not offer), in a single `unsafe` call under `#[expect(unsafe_code, reason = "…")]`.
 - A lint is silenced with `#[expect(lint, reason = "…")]`, never `#[allow]`: an expectation fails once the lint stops firing.
 - Errors are `thiserror` enums. No `anyhow`.
 - External payloads (Bot API responses) deserialize into typed structs through `serde`, never into `serde_json::Value` probed by key.
