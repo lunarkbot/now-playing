@@ -214,7 +214,7 @@ pub async fn save_token(app: AppHandle, token: String) -> Result<BotProfile, Tok
 #[tauri::command]
 pub async fn forget_token(app: AppHandle) -> Result<(), TokenCheckError> {
     let engine = app.try_state::<Engine>().ok_or(TokenCheckError::Internal)?;
-    engine.forget().await.map_err(|error| {
+    let forgotten = engine.forget().await.map_err(|error| {
         eprintln!("could not forget the token: {error}");
         match error {
             ForgetError::Restore(problem) => {
@@ -225,8 +225,9 @@ pub async fn forget_token(app: AppHandle) -> Result<(), TokenCheckError> {
             }
         }
     })?;
-    // Only now: with the token kept, an Owner step open goes on looking.
-    if let Some(watch) = app.try_state::<OwnerWatch>() {
+    // Only now: with the token kept, an Owner step open goes on looking. A token stored
+    // meanwhile is the wizard's, whose search goes on too.
+    if forgotten && let Some(watch) = app.try_state::<OwnerWatch>() {
         watch.stop();
         *watch.search() = None;
     }

@@ -24,7 +24,7 @@ use crate::settings::{Settings, SettingsError, SettingsStore};
 use crate::snapshot::{Broadcast, Condition, Snapshot};
 use crate::state::{State, StateError, StateFile};
 use crate::telegram::{Bot, CustomEmojiId, TelegramError, Update};
-use crate::token::{BotToken, TokenError};
+use crate::token::{self, BotToken, TokenError};
 use crate::updates::{self, Event};
 
 /// How often the media sessions are read.
@@ -84,8 +84,12 @@ type StopRequest = oneshot::Sender<()>;
 enum Restart {
     /// Opens again with the token stored now, after putting the user's own profile back.
     Reopen(oneshot::Sender<()>),
-    /// Puts the user's own profile back, then forgets the token and the owner.
-    Forget(oneshot::Sender<Result<(), ForgetError>>),
+    /// Puts the user's own profile back, then forgets the token and the owner, unless a token
+    /// was stored after `seen` ([`token::stores`]).
+    Forget {
+        seen: u64,
+        reply: oneshot::Sender<Result<bool, ForgetError>>,
+    },
 }
 
 /// The token and the owner could not be forgotten.
@@ -194,16 +198,18 @@ impl Engine {
     }
 
     /// Puts the user's own profile back, then forgets the stored token and the owner; the
-    /// engine then waits for setup.
+    /// engine then waits for setup. Returns `false` if a token was stored meanwhile: that one
+    /// is kept, and nothing is forgotten.
     ///
     /// # Errors
     ///
     /// A [`ForgetError`] if the profile could not be put back for a reason that may pass,
     /// which keeps the token, or the token or the state could not be changed.
-    pub async fn forget(&self) -> Result<(), ForgetError> {
+    pub async fn forget(&self) -> Result<bool, ForgetError> {
+        let seen = token::stores();
         let (reply, done) = oneshot::channel();
         self.restarts
-            .send(Restart::Forget(reply))
+            .send(Restart::Forget { seen, reply })
             .await
             .map_err(|_| ForgetError::Ended)?;
         done.await.map_err(|_| ForgetError::Ended)?
@@ -415,7 +421,7 @@ impl Restart {
                 let _ = reply.send(());
                 true
             }
-            Self::Forget(reply) => {
+            Self::Forget { seen, reply } => {
                 if let Err(error) = restored
                     && profile::may_pass(error)
                 {
@@ -423,7 +429,7 @@ impl Restart {
                     let _ = reply.send(Err(ForgetError::Restore(Problem::of_profile(error))));
                     return false;
                 }
-                let _ = reply.send(forget_setup());
+                let _ = reply.send(forget_setup(seen));
                 true
             }
         }
@@ -451,15 +457,17 @@ async fn restore_unopened(leave_manual_edits: bool) -> Result<(), ProfileError> 
     profile::restore(&bot, &file, &mut state).await.map(|_| ())
 }
 
-/// Forgets the bot and its owner in the state, then deletes the stored token: any failure
-/// leaves the token stored, as the caller is told, to be forgotten on the next try.
-fn forget_setup() -> Result<(), ForgetError> {
-    let file = StateFile::in_app_data()?;
-    let mut state = file.load()?;
-    state.forget_bot();
-    file.save(&state)?;
-    BotToken::delete()?;
-    Ok(())
+/// Forgets the bot and its owner in the state, then deletes the stored token, unless a token
+/// was stored after `seen`; returns whether it did. Any failure leaves the token stored, as
+/// the caller is told, to be forgotten on the next try.
+fn forget_setup(seen: u64) -> Result<bool, ForgetError> {
+    BotToken::forget_unless_stored_since(seen, || {
+        let file = StateFile::in_app_data()?;
+        let mut state = file.load()?;
+        state.forget_bot();
+        file.save(&state)?;
+        Ok(())
+    })
 }
 
 /// What a batch of updates did.

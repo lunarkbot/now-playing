@@ -1,8 +1,39 @@
 //! The bot token: its shape, and its place in the Windows Credential Manager.
 
 use std::fmt;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::telegram::UserId;
+
+/// How many tokens this run stored; held while the stored token changes, so a forget asked
+/// before a store cannot delete what that store kept.
+static STORES: Mutex<u64> = Mutex::new(0);
+
+fn stores_lock() -> MutexGuard<'static, u64> {
+    STORES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How many tokens this run has stored so far, for [`BotToken::forget_unless_stored_since`].
+#[must_use]
+pub fn stores() -> u64 {
+    *stores_lock()
+}
+
+/// Runs `forget`, then `delete`, unless a token was stored after `seen` (`stores` is the count
+/// now): that token is another setup's, which forgetting would undo. Returns whether they ran.
+fn forget_unless_changed<E: From<TokenError>>(
+    seen: u64,
+    stores: u64,
+    forget: impl FnOnce() -> Result<(), E>,
+    delete: impl FnOnce() -> Result<(), TokenError>,
+) -> Result<bool, E> {
+    if stores != seen {
+        return Ok(false);
+    }
+    forget()?;
+    delete()?;
+    Ok(true)
+}
 
 /// A bot token as BotFather issues it: `<bot id>:<secret>`.
 ///
@@ -85,7 +116,7 @@ mod keyring {
 
     use keyring_core::{CredentialStore, Entry};
 
-    use super::{BotToken, TokenError};
+    use super::{BotToken, TokenError, forget_unless_changed, stores_lock};
 
     const SERVICE: &str = "dev.lunarkbot.now-playing";
     const ACCOUNT: &str = "bot-token";
@@ -129,19 +160,33 @@ mod keyring {
         ///
         /// [`TokenError::Keyring`] if the Credential Manager fails.
         pub fn store(&self) -> Result<(), TokenError> {
-            Ok(entry()?.set_password(&self.text)?)
+            let mut stores = stores_lock();
+            entry()?.set_password(&self.text)?;
+            *stores += 1;
+            Ok(())
         }
 
-        /// Deletes the stored token from the Windows Credential Manager; none stored is fine.
+        /// Runs `forget`, then deletes the stored token from the Windows Credential Manager
+        /// (none stored is fine), unless a token was stored since `seen`, as [`super::stores`]
+        /// gave it: no token is stored meanwhile. Returns whether they ran.
         ///
         /// # Errors
         ///
-        /// [`TokenError::Keyring`] if the Credential Manager fails.
-        pub fn delete() -> Result<(), TokenError> {
-            match entry()?.delete_credential() {
-                Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
-                Err(error) => Err(error.into()),
-            }
+        /// What `forget` returns, or [`TokenError::Keyring`] if the Credential Manager fails;
+        /// either way the token stays stored.
+        pub fn forget_unless_stored_since<E: From<TokenError>>(
+            seen: u64,
+            forget: impl FnOnce() -> Result<(), E>,
+        ) -> Result<bool, E> {
+            let stores = stores_lock();
+            forget_unless_changed(seen, *stores, forget, delete)
+        }
+    }
+
+    fn delete() -> Result<(), TokenError> {
+        match entry()?.delete_credential() {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+            Err(error) => Err(error.into()),
         }
     }
 }
@@ -208,6 +253,59 @@ mod tests {
             keyring::stored(Ok("garbage".to_owned())),
             Err(TokenError::StoredMalformed)
         ));
+    }
+
+    #[test]
+    fn forgetting_keeps_a_token_stored_since_it_was_asked() {
+        let mut ran = Vec::new();
+        let forgotten = forget_unless_changed::<TokenError>(
+            1,
+            2,
+            || {
+                ran.push("forget");
+                Ok(())
+            },
+            || Ok(()),
+        )
+        .unwrap();
+        assert!(!forgotten);
+        assert!(ran.is_empty(), "{ran:?}");
+    }
+
+    #[test]
+    fn forgetting_forgets_then_deletes_while_nothing_was_stored() {
+        let ran = std::cell::RefCell::new(Vec::new());
+        let forgotten = forget_unless_changed::<TokenError>(
+            2,
+            2,
+            || {
+                ran.borrow_mut().push("forget");
+                Ok(())
+            },
+            || {
+                ran.borrow_mut().push("delete");
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(forgotten);
+        assert_eq!(*ran.borrow(), ["forget", "delete"]);
+    }
+
+    #[test]
+    fn a_failed_forget_keeps_the_token() {
+        let deleted = std::cell::Cell::new(false);
+        let result = forget_unless_changed(
+            0,
+            0,
+            || Err(TokenError::Malformed),
+            || {
+                deleted.set(true);
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Err(TokenError::Malformed)));
+        assert!(!deleted.get());
     }
 
     #[test]
