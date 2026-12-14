@@ -110,8 +110,10 @@ now-playing/
 ├── src/                      ← frontend (React + TypeScript)
 ├── mini-app/                 ← Mini App: one static page, TypeScript, its own Vite build
 ├── src-tauri/                ← backend (Rust): Cargo.toml, tauri.conf.json, capabilities/, src/,
-│                               examples/debug.rs (debug CLI, `just debug`)
-└── tools/invariants/         ← repository checks, run by Vitest
+│                               examples/debug.rs (debug CLI, `just debug`),
+│                               msix/ (package manifest and logos, `just msix`)
+└── tools/                    ← invariants/ (repository checks, run by Vitest), icons/ and
+                                msix/ (scripts behind `just icons`, `just tray-icons`, `just msix`)
 ```
 
 Only `AGENTS.md`, `README.md` and `LICENSE` live at the root as documents.

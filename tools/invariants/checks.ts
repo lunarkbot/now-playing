@@ -32,6 +32,21 @@ const CSS_REFERENCE = /url\(\s*([^'")\s][^)\s]*)\s*\)|"([^"]*)"|'([^']*)'/g;
 
 const isRustSource = (path: string) => /^src-tauri\/src\/.*\.rs$/.test(path);
 
+/** The MSIX package's manifest. */
+const isPackageManifest = (path: string) =>
+    path === 'src-tauri/msix/AppxManifest.xml';
+
+/**
+ * The manifest as read for URLs: without comments, and without namespace declarations, whose
+ * URIs name a schema and are never fetched. Its other values, such as `Windows.Desktop`, are
+ * dotted names that would read as hosts, so only URLs are taken from it.
+ */
+function manifestForUrls(xml: string): string {
+    return xml
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/\sxmlns(?::[\w.-]+)?\s*=\s*"[^"]*"/g, '');
+}
+
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -222,7 +237,8 @@ function hostOf(authority: string): string {
 
 /**
  * Hosts named in the strings of shipped code and config: in URLs, and written bare. A page
- * or a style sheet is also read whole for URLs, which catches inline scripts and styles.
+ * or a style sheet is also read whole for URLs, which catches inline scripts and styles; the
+ * package manifest is read for URLs only.
  *
  * @throws {SyntaxError} If a shipped JSON config does not parse.
  */
@@ -232,7 +248,11 @@ export function namedHosts(
     return files.flatMap((file) => {
         const strings = stringsOf(file);
         const whole =
-            isHtmlPage(file.path) || isStyleSheet(file.path) ? [file.text] : [];
+            isHtmlPage(file.path) || isStyleSheet(file.path)
+                ? [file.text]
+                : isPackageManifest(file.path)
+                  ? [manifestForUrls(file.text)]
+                  : [];
         const fromUrls = [...strings, ...whole].flatMap((text) =>
             [...text.matchAll(URL_AUTHORITY)].map((match) =>
                 hostOf(match[1] ?? ''),

@@ -61,11 +61,13 @@ fe-test:
 invariants:
     pnpm exec vitest run tools
 
-# Regenerate the app icons from src-tauri/icons/icon.svg, keeping only what Windows uses.
+# Regenerate the app icons from src-tauri/icons/icon.svg, keeping only what Windows uses, and
+# the package's logos in src-tauri/msix/Assets.
 [windows]
 icons:
     pnpm exec tauri icon src-tauri/icons/icon.svg --output src-tauri/icons
     Remove-Item -Recurse -Force src-tauri/icons/android, src-tauri/icons/ios, src-tauri/icons/icon.icns, src-tauri/icons/StoreLogo.png, src-tauri/icons/64x64.png, src-tauri/icons/Square*Logo.png
+    node tools/icons/store-assets.ts
 
 # Regenerate the tray icons from their SVG masters in src-tauri/icons/tray: one .ico per
 # master, with the 16, 20, 24, 32 and 48 px frames the tray picks from by display scale.
@@ -90,6 +92,23 @@ mini-app:
 # Release build with the installer.
 build:
     pnpm exec tauri build
+
+# Release build packed as an MSIX in src-tauri/target/msix, unsigned: the Store signs it.
+[windows]
+msix:
+    pnpm exec tauri build --no-bundle
+    node tools/msix/pack.ts
+
+# Install the layout `just msix` left, for testing; needs Developer Mode. Quit the dev app
+# first: a second copy only hands over to the one running.
+[windows]
+msix-install:
+    Add-AppxPackage -Register src-tauri/target/msix/layout/AppxManifest.xml
+
+# Remove the test install.
+[windows]
+msix-uninstall:
+    Get-AppxPackage lunarkbot.dev.NowPlayingStatus | Remove-AppxPackage
 
 # The full gate: every check, unconditionally.
 ci: fmt-check lint test fe-lint fe-format-check fe-typecheck fe-test

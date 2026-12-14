@@ -30,6 +30,7 @@ const SOURCE_EXTENSIONS: ReadonlySet<string> = new Set([
     '.json5',
     '.toml',
     '.html',
+    '.xml',
 ]);
 
 /**
