@@ -303,8 +303,8 @@ pub struct BusinessCheck {
     pub can_edit_bio: bool,
     /// The bot may act in the owner's chats; the step asks for none of it.
     pub reaches_chats: bool,
-    /// The step's check passes: active, with the bio right. Reaching chats does not stop it:
-    /// Telegram keeps some message rights on whatever the user clears.
+    /// The step's check passes: active, with the bio right and no message right. "Read
+    /// messages", which Telegram keeps on, has no field, so none of the four is the minimum.
     pub ready: bool,
 }
 
@@ -320,7 +320,7 @@ impl BusinessCheck {
             active,
             can_edit_bio: rights.can_edit_bio,
             reaches_chats: rights.reach_chats(),
-            ready: active && rights.can_edit_bio,
+            ready: active && rights.can_edit_bio && !rights.reach_chats(),
         }
     }
 }
@@ -513,7 +513,7 @@ mod tests {
     }
 
     #[test]
-    fn business_is_ready_when_active_with_the_bio_right() {
+    fn business_is_ready_when_active_with_the_bio_right_alone() {
         let ready = BusinessCheck::of(Some(&connection(42, bio_only(), true)));
         assert_eq!(
             ready,
@@ -530,7 +530,7 @@ mod tests {
             ..BusinessBotRights::default()
         });
         let reaching = BusinessCheck::of(Some(&connection(42, chats, true)));
-        assert!(reaching.reaches_chats && reaching.ready);
+        assert!(reaching.reaches_chats && !reaching.ready);
     }
 
     #[test]

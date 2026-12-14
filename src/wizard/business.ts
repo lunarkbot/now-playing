@@ -8,9 +8,9 @@ import { parseTokenCheckError, type TokenCheckError } from './bot.ts';
 export interface BusinessCheck {
     readonly active: boolean;
     readonly canEditBio: boolean;
-    /** The bot may act in the owner's chats; the step asks for none of it. */
+    /** The bot may act in the owner's chats; the step allows none of it. */
     readonly reachesChats: boolean;
-    /** The step's check passes. */
+    /** The step's check passes: active, the bio right, no chat access. */
     readonly ready: boolean;
 }
 
