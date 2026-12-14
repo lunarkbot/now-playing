@@ -5,12 +5,13 @@ import { Pill } from '@/components/ui/pill.tsx';
 import { cn } from '@/lib/utils.ts';
 
 import {
+    type BotProfile,
     botHandle,
     checkToken,
+    FAILURES,
     saveToken,
     storedBot,
     type TokenCheck,
-    type TokenCheckError,
 } from './bot.ts';
 import { WizardPage } from './WizardPage.tsx';
 
@@ -19,14 +20,6 @@ const CHECK_AFTER_MS = 400;
 
 /** How long a check that failed for a passing reason waits before it is made again. */
 const RETRY_AFTER_MS = 10_000;
-
-const FAILURES: Record<TokenCheckError, string> = {
-    notAToken: 'Not a bot token',
-    rejected: "Telegram doesn't know this token",
-    offline: "Telegram can't be reached",
-    refused: 'Telegram refused the check. Trying again shortly.',
-    internal: 'Something went wrong',
-};
 
 /** What the step knows of the token: none typed, being checked, or checked. */
 type Check =
@@ -41,7 +34,7 @@ function passing(check: Check | null): boolean {
 }
 
 /** Step 1: the bot token, checked with Telegram as it is typed and stored on "Continue". */
-export function BotStep({ onDone }: { onDone: () => void }) {
+export function BotStep({ onDone }: { onDone: (bot: BotProfile) => void }) {
     const [token, setToken] = useState('');
     // The answer for a token, which stands only while that token is the one typed.
     const [answer, setAnswer] = useState<{
@@ -115,14 +108,16 @@ export function BotStep({ onDone }: { onDone: () => void }) {
 
     const onContinue = () => {
         if (check.kind === 'empty') {
-            onDone();
+            if (stored?.kind === 'found') {
+                onDone(stored.bot);
+            }
             return;
         }
         setSaving(true);
         void saveToken(token).then((result) => {
             setSaving(false);
             if (result.kind === 'found') {
-                onDone();
+                onDone(result.bot);
             } else {
                 setAnswer({ token, check: result });
             }

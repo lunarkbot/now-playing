@@ -18,6 +18,15 @@ export type TokenCheck =
     | { readonly kind: 'found'; readonly bot: BotProfile }
     | { readonly kind: 'failed'; readonly error: TokenCheckError };
 
+/** What the wizard says for each reason. */
+export const FAILURES: Record<TokenCheckError, string> = {
+    notAToken: 'Not a bot token',
+    rejected: "Telegram doesn't know this token",
+    offline: "Telegram can't be reached",
+    refused: 'Telegram refused the check. Trying again shortly.',
+    internal: 'Something went wrong',
+};
+
 const ERRORS: readonly TokenCheckError[] = [
     'notAToken',
     'rejected',
