@@ -318,7 +318,8 @@ pub struct BusinessCheck {
     pub can_edit_bio: bool,
     /// The bot may act in the owner's chats; the step allows none of it.
     pub reaches_chats: bool,
-    /// The bot may spend the owner's Stars or give their gifts away; the step does not allow it.
+    /// The bot may spend the owner's Stars or give away or convert their gifts; the step does
+    /// not allow it.
     pub moves_stars_or_gifts: bool,
     /// The step's check passes: active, with the bio right, no message right and nothing
     /// that moves Stars or gifts. "Read messages", which Telegram keeps on, has no field.

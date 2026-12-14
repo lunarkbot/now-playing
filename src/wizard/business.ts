@@ -10,7 +10,7 @@ export interface BusinessCheck {
     readonly canEditBio: boolean;
     /** The bot may act in the owner's chats; the step allows none of it. */
     readonly reachesChats: boolean;
-    /** The bot may spend the owner's Stars or give their gifts away; the step does not allow it. */
+    /** The bot may spend the owner's Stars or give away or convert their gifts; not allowed. */
     readonly movesStarsOrGifts: boolean;
     /** The step's check passes: active, the bio right, no chat access, nothing that moves Stars or gifts. */
     readonly ready: boolean;

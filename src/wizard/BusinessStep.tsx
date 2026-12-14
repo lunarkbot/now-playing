@@ -104,10 +104,12 @@ export function BusinessStep({
                     <Instruction number={5}>
                         <b className="font-semibold">Manage Messages</b> (all
                         but Read Messages, which stays on),{' '}
-                        <b className="font-semibold">Transfer Stars</b> and{' '}
+                        <b className="font-semibold">Transfer Stars</b>,{' '}
                         <b className="font-semibold">
                             Transfer and Upgrade Gifts
                         </b>{' '}
+                        and{' '}
+                        <b className="font-semibold">Convert Gifts to Stars</b>{' '}
                         must be off: the wizard checks them and won't continue
                         until they are.
                     </Instruction>

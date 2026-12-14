@@ -169,7 +169,7 @@ pub struct BusinessConnection {
 }
 
 /// The rights of a business bot that the app reads: the bio, the four message rights and
-/// the two that move Stars or gifts.
+/// the three that move Stars or gifts.
 // Telegram omits a right the bot does not hold instead of sending `false`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -188,6 +188,8 @@ pub struct BusinessBotRights {
     pub can_transfer_stars: bool,
     /// May give the account's gifts away and pay Stars to upgrade them.
     pub can_transfer_and_upgrade_gifts: bool,
+    /// May turn the account's gifts into Stars, which cannot be undone.
+    pub can_convert_gifts_to_stars: bool,
 }
 
 impl BusinessBotRights {
@@ -200,10 +202,12 @@ impl BusinessBotRights {
             || self.can_delete_all_messages
     }
 
-    /// Whether the bot may spend the account's Stars or give its gifts away.
+    /// Whether the bot may spend the account's Stars or give away or convert its gifts.
     #[must_use]
     pub fn move_stars_or_gifts(&self) -> bool {
-        self.can_transfer_stars || self.can_transfer_and_upgrade_gifts
+        self.can_transfer_stars
+            || self.can_transfer_and_upgrade_gifts
+            || self.can_convert_gifts_to_stars
     }
 }
 
@@ -399,7 +403,11 @@ mod tests {
         );
         assert!(rights.reach_chats());
         assert!(rights.can_edit_bio && rights.move_stars_or_gifts());
-        assert!(rights.can_transfer_stars && rights.can_transfer_and_upgrade_gifts);
+        assert!(
+            rights.can_transfer_stars
+                && rights.can_transfer_and_upgrade_gifts
+                && rights.can_convert_gifts_to_stars
+        );
     }
 
     #[test]
@@ -412,7 +420,12 @@ mod tests {
             can_transfer_and_upgrade_gifts: true,
             ..BusinessBotRights::default()
         };
+        let conversion = BusinessBotRights {
+            can_convert_gifts_to_stars: true,
+            ..BusinessBotRights::default()
+        };
         assert!(stars.move_stars_or_gifts() && gifts.move_stars_or_gifts());
+        assert!(conversion.move_stars_or_gifts());
         assert!(!BusinessBotRights::default().move_stars_or_gifts());
     }
 
