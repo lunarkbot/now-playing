@@ -10,6 +10,8 @@ export function useEmojiAdder() {
     const [draft, setDraft] = useState('');
     const [refusal, setRefusal] = useState<string | null>(null);
     const [pack, setPack] = useState<EmojiPack | null>(null);
+    // A pack is asked of Telegram, which may take seconds.
+    const [busy, setBusy] = useState(false);
     // Counts edits and adds: an answer is shown only while nothing came after its add.
     const latest = useRef(0);
 
@@ -17,16 +19,20 @@ export function useEmojiAdder() {
         latest.current += 1;
         setDraft(text);
         setRefusal(null);
+        setBusy(false);
     };
 
     const add = () => {
         const sent = draft;
-        if (sent.trim() === '') {
+        if (sent.trim() === '' || busy) {
             return;
         }
         latest.current += 1;
         const request = latest.current;
+        setRefusal(null);
+        setBusy(true);
         const answered = (refused: string | null) => {
+            setBusy(false);
             setRefusal(refused === null ? null : sentence(refused));
             if (refused === null) {
                 setDraft('');
@@ -57,5 +63,5 @@ export function useEmojiAdder() {
         setPack(null);
     };
 
-    return { draft, refusal, pack, edit, add, closePack };
+    return { draft, refusal, pack, busy, edit, add, closePack };
 }

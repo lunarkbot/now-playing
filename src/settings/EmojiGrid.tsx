@@ -3,6 +3,7 @@ import { Check, Smile, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button.tsx';
+import { useInView } from '@/lib/useInView.ts';
 import { useReducedMotion } from '@/lib/useReducedMotion.ts';
 import { cn } from '@/lib/utils.ts';
 
@@ -124,34 +125,44 @@ function EmojiTile({
     );
 }
 
-/** The emoji as it moves, else its picture; the stand-in shows until either is drawn. */
+/**
+ * The emoji as it moves, else its picture; the stand-in shows until either is drawn. Each
+ * costs Telegram calls the first time, and a player costs CPU: the picture loads once the tile
+ * comes on screen, and the animation plays only while it is there.
+ */
 function EmojiPicture({ id, moves }: { id: string; moves: boolean }) {
+    const box = useRef<HTMLSpanElement>(null);
+    const view = useInView(box);
     // The id whose picture loaded, and whose animation is drawn: another id starts over, and a
     // player that stops or fails sets it back, so the picture shows again.
     const [loaded, setLoaded] = useState<string | null>(null);
     const [drawn, setDrawn] = useState<string | null>(null);
-    const animation = useAnimation(id, moves);
+    const animation = useAnimation(id, moves && view.now);
     const moving = animation !== null && drawn === id;
     const shown = moving || loaded === id;
     return (
-        <span className="relative flex size-9 items-center justify-center">
+        <span
+            ref={box}
+            className="relative flex size-9 items-center justify-center"
+        >
             {!shown && <Smile className="size-1/2" />}
-            <img
-                src={pictureUrl(id)}
-                alt=""
-                loading="lazy"
-                draggable={false}
-                onLoad={() => {
-                    setLoaded(id);
-                }}
-                onError={() => {
-                    setLoaded(null);
-                }}
-                className={cn(
-                    'absolute inset-0 size-full',
-                    (moving || loaded !== id) && 'invisible',
-                )}
-            />
+            {view.ever && (
+                <img
+                    src={pictureUrl(id)}
+                    alt=""
+                    draggable={false}
+                    onLoad={() => {
+                        setLoaded(id);
+                    }}
+                    onError={() => {
+                        setLoaded(null);
+                    }}
+                    className={cn(
+                        'absolute inset-0 size-full',
+                        (moving || loaded !== id) && 'invisible',
+                    )}
+                />
+            )}
             {animation?.kind === 'video' && (
                 <VideoPlayer
                     key={id}
@@ -300,7 +311,7 @@ function LottiePlayer({
 
 /**
  * A pack's emoji to take into the set: a tile is chosen while its emoji is in the set, and a
- * click adds or removes it. Still, as a pack may hold a couple of hundred.
+ * click adds or removes it. Still: a pack is a look through, and may hold a couple of hundred.
  */
 export function EmojiPackView({
     pack,

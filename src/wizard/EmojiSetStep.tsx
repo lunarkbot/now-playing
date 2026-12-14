@@ -79,7 +79,8 @@ export function EmojiSetStep({
  * under them the pack a link opened.
  */
 function AddEmoji({ settings }: { settings: Settings | undefined }) {
-    const { draft, refusal, pack, edit, add, closePack } = useEmojiAdder();
+    const { draft, refusal, pack, busy, edit, add, closePack } =
+        useEmojiAdder();
     return (
         <div className="flex flex-col gap-1.5">
             <div className="flex items-end gap-2">
@@ -104,7 +105,7 @@ function AddEmoji({ settings }: { settings: Settings | undefined }) {
                 </div>
                 <Button
                     className="h-9"
-                    disabled={draft.trim() === ''}
+                    disabled={draft.trim() === '' || busy}
                     onClick={add}
                 >
                     <Plus />

@@ -104,7 +104,8 @@ export function EmojiStatus({ settings }: { settings: Settings }) {
  * and below them the pack a link opened.
  */
 function AddEmoji({ settings }: { settings: Settings }) {
-    const { draft, refusal, pack, edit, add, closePack } = useEmojiAdder();
+    const { draft, refusal, pack, busy, edit, add, closePack } =
+        useEmojiAdder();
     return (
         <>
             <div className="flex items-center gap-4 border-t border-border px-[18px] py-[14px] first:border-t-0">
@@ -138,7 +139,7 @@ function AddEmoji({ settings }: { settings: Settings }) {
                     }}
                     className="h-9 w-[200px] min-w-0 rounded-md border border-input bg-card px-3 font-mono text-foreground outline-none focus-visible:border-primary-line"
                 />
-                <Button disabled={draft.trim() === ''} onClick={add}>
+                <Button disabled={draft.trim() === '' || busy} onClick={add}>
                     <Plus />
                     Add
                 </Button>
