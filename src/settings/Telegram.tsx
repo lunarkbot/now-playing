@@ -25,13 +25,39 @@ interface Found {
     readonly business: BusinessCheck | TokenCheckError;
 }
 
-/** The short word a row's pill gives for a failure. */
-const FAILURE_PILLS: Record<TokenCheckError, string> = {
-    notAToken: 'Not set up',
-    rejected: 'Rejected',
-    offline: 'Offline',
-    refused: 'Refused',
-    internal: 'Error',
+/** What a row says when its check failed: the tab checks again only when asked. */
+const ROW_FAILURES: Record<
+    TokenCheckError,
+    [description: string, pill: string]
+> = {
+    notAToken: ['No bot set up yet.', 'Not set up'],
+    rejected: [
+        "Telegram doesn't know this token. Replace it with the bot's current one.",
+        'Rejected',
+    ],
+    offline: [
+        "Telegram can't be reached. Check the connection again once you're online.",
+        'Offline',
+    ],
+    refused: [
+        'Telegram refused the check. Check the connection again in a minute.',
+        'Refused',
+    ],
+    internal: [
+        'Something went wrong. Check the connection to try again.',
+        'Error',
+    ],
+};
+
+/** Why "Forget token" kept the token. */
+const FORGET_FAILURES: Record<TokenCheckError, string> = {
+    notAToken: "The token couldn't be forgotten, so it is kept. Try again.",
+    rejected: "The token couldn't be forgotten, so it is kept. Try again.",
+    offline:
+        "Telegram can't be reached to put your bio and emoji status back, so the token is kept. Try again once you're online.",
+    refused:
+        "Telegram didn't take your bio and emoji status back yet, so the token is kept. Try again in a minute.",
+    internal: "The token couldn't be forgotten, so it is kept. Try again.",
 };
 
 /** The Telegram tab: the bot, its owner and token, and what Telegram lets the bot do. */
@@ -62,6 +88,10 @@ export function Telegram() {
     const stored = found !== null && found.bot !== null;
     // A grant heard before the token was forgotten belongs to that bot.
     const grantShown = stored && granted === true;
+    const owner = found?.owner;
+    // The Mini App's button goes to the owner: none bound, there is no one to send it to.
+    const bound =
+        owner !== undefined && owner !== null && typeof owner !== 'string';
 
     const forget = () => {
         setBusy(true);
@@ -72,9 +102,7 @@ export function Telegram() {
             if (error === null) {
                 setAttempt((count) => count + 1);
             } else {
-                setFailure(
-                    `Your bio couldn't be put back, so the token is kept. ${FAILURES[error]}.`,
-                );
+                setFailure(FORGET_FAILURES[error]);
             }
         });
     };
@@ -168,7 +196,7 @@ export function Telegram() {
                         <Pill tone={grantShown ? 'ok' : 'neutral'}>
                             {grantShown ? 'Granted' : 'Not granted'}
                         </Pill>
-                        <Button disabled={busy || !stored} onClick={request}>
+                        <Button disabled={busy || !bound} onClick={request}>
                             <ExternalLink />
                             Open Mini App
                         </Button>
@@ -207,11 +235,7 @@ function BotRow({ bot }: { bot: TokenCheck | null | undefined }) {
         );
     }
     if (bot.kind === 'failed') {
-        return (
-            <Row label="Bot" description={`${FAILURES[bot.error]}.`}>
-                <Pill tone="error">{FAILURE_PILLS[bot.error]}</Pill>
-            </Row>
-        );
+        return <FailedRow label="Bot" error={bot.error} />;
     }
     return (
         <Row
@@ -238,11 +262,7 @@ function OwnerRow({
         );
     }
     if (typeof owner === 'string') {
-        return (
-            <Row label="Owner" description={`${FAILURES[owner]}.`}>
-                <Pill tone="error">{FAILURE_PILLS[owner]}</Pill>
-            </Row>
-        );
+        return <FailedRow label="Owner" error={owner} />;
     }
     if (owner === null) {
         return (
@@ -274,19 +294,30 @@ function BusinessRow({
         );
     }
     if (typeof business === 'string') {
-        return (
-            <Row
-                label="Business connection"
-                description={`${FAILURES[business]}.`}
-            >
-                <Pill tone="error">{FAILURE_PILLS[business]}</Pill>
-            </Row>
-        );
+        return <FailedRow label="Business connection" error={business} />;
     }
     const [description, pill] = businessState(business);
     return (
         <Row label="Business connection" description={description}>
             <Pill tone={business.ready ? 'ok' : 'error'}>{pill}</Pill>
+        </Row>
+    );
+}
+
+/** A row whose check failed; with no token stored that is no error, only setup not done. */
+function FailedRow({
+    label,
+    error,
+}: {
+    label: string;
+    error: TokenCheckError;
+}) {
+    const [description, pill] = ROW_FAILURES[error];
+    return (
+        <Row label={label} description={description}>
+            <Pill tone={error === 'notAToken' ? 'neutral' : 'error'}>
+                {pill}
+            </Pill>
         </Row>
     );
 }

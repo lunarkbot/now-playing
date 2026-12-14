@@ -48,6 +48,8 @@ export function useEmojiGrant(): {
                     setGranted(answer);
                     setProblem(null);
                 } else {
+                    // A grant is answered before any failure: one that fails is no longer known.
+                    setGranted(null);
                     setProblem(answer);
                 }
                 timer = setTimeout(ask, GRANT_POLL_MS);
