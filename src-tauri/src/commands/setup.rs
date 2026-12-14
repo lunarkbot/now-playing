@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 use crate::app_windows;
 use crate::engine::Engine;
 use crate::listening::retry_delay;
-use crate::setup::{self, BotProfile, OwnerSearch, OwnerStatus, TokenCheckError};
+use crate::setup::{self, BotProfile, BusinessCheck, OwnerSearch, OwnerStatus, TokenCheckError};
 use crate::state::StateFile;
 use crate::telegram::{Bot, UserId};
 use crate::token::{BotToken, TokenError};
@@ -290,8 +290,11 @@ pub async fn confirm_owner(
         .ok_or(TokenCheckError::Internal)?;
     // Before the engine starts: it reads updates too.
     watch.stop();
-    let offset = watch.search().as_ref().and_then(OwnerSearch::offset);
-    let owner = match setup::bind(&StateFile::in_app_data()?, token.bot(), &user, offset) {
+    let (offset, connection) = watch.search().as_ref().map_or((None, None), |search| {
+        (search.offset(), search.connection_of(user.id).cloned())
+    });
+    let file = StateFile::in_app_data()?;
+    let owner = match setup::bind(&file, token.bot(), &user, offset, connection) {
         Ok(owner) => owner,
         Err(error) => {
             eprintln!("could not bind the owner: {error}");
@@ -341,4 +344,20 @@ pub async fn open_bot() -> Result<(), TokenCheckError> {
             Err(TokenCheckError::Internal)
         }
     }
+}
+
+/// What the Business step shows: the owner's connection as Telegram has it now.
+///
+/// # Errors
+///
+/// A [`TokenCheckError`] if no token is stored, the state cannot be read, or Telegram does
+/// not answer.
+#[tauri::command]
+pub async fn check_business() -> Result<BusinessCheck, TokenCheckError> {
+    let token = stored_token()?;
+    let state = StateFile::in_app_data()?.load()?;
+    if state.bot != Some(token.bot()) {
+        return Ok(BusinessCheck::of(None));
+    }
+    setup::check_business(&Bot::new(&token)?, &state).await
 }

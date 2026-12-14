@@ -57,6 +57,7 @@ pub fn run() {
             commands::settings::set_fixed_emoji,
             commands::settings::set_player_allowed,
             commands::settings::set_settings,
+            commands::setup::check_business,
             commands::setup::check_token,
             commands::setup::confirm_owner,
             commands::setup::open_bot,

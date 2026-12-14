@@ -1,12 +1,12 @@
 //! The setup wizard's checks: the bot a token belongs to, and its owner's `/start`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
 use crate::problem::Problem;
 use crate::state::{Owner, State, StateError, StateFile};
-use crate::telegram::{Bot, TelegramError, Update, User, UserId};
+use crate::telegram::{Bot, BusinessConnection, TelegramError, Update, User, UserId};
 use crate::token::TokenError;
 use crate::updates::{self, Event};
 
@@ -179,6 +179,9 @@ pub struct OwnerSearch {
     candidate: Option<User>,
     /// Turned down with "Not me": their `/start` is ignored for the rest of the setup.
     ignored: HashSet<UserId>,
+    /// The last Business connection each user made while no owner was bound: the engine
+    /// never hears of one the search read, so the owner's goes into the state with them.
+    connections: HashMap<UserId, BusinessConnection>,
     problem: Option<TokenCheckError>,
 }
 
@@ -194,6 +197,7 @@ impl OwnerSearch {
             },
             candidate: None,
             ignored: HashSet::new(),
+            connections: HashMap::new(),
             problem: None,
         }
     }
@@ -215,6 +219,10 @@ impl OwnerSearch {
     pub fn take(&mut self, batch: Vec<Update>) {
         self.problem = None;
         for update in batch {
+            if let Some(connection) = &update.business_connection {
+                self.connections
+                    .insert(connection.user.id, connection.clone());
+            }
             if let Some(Event::OwnerCandidate(user)) = updates::apply(&mut self.updates, update)
                 && !self.ignored.contains(&user.id)
             {
@@ -242,6 +250,12 @@ impl OwnerSearch {
         self.candidate.as_ref().filter(|user| user.id == id)
     }
 
+    /// The last Business connection `id` made during the search.
+    #[must_use]
+    pub fn connection_of(&self, id: UserId) -> Option<&BusinessConnection> {
+        self.connections.get(&id)
+    }
+
     /// What the Owner step shows while no owner is bound.
     #[must_use]
     pub fn status(&self) -> OwnerStatus {
@@ -253,8 +267,8 @@ impl OwnerSearch {
     }
 }
 
-/// Binds `user` as the owner of `bot` in `file`, with the updates read up to `offset`, and
-/// returns the owner kept.
+/// Binds `user` as the owner of `bot` in `file`, with the updates read up to `offset` and the
+/// Business `connection` they made meanwhile, and returns the owner kept.
 ///
 /// # Errors
 ///
@@ -264,14 +278,66 @@ pub fn bind(
     bot: UserId,
     user: &User,
     offset: Option<i64>,
+    connection: Option<BusinessConnection>,
 ) -> Result<Owner, StateError> {
     let mut state = file.load()?;
     state.use_bot(bot);
     updates::bind_owner(&mut state, user);
+    if let Some(connection) = connection {
+        state.business = Some(updates::business_link(connection));
+    }
     // The search read past these updates; the engine must not read them again.
     state.update_offset = offset.max(state.update_offset);
     file.save(&state)?;
     Ok(Owner::from(user))
+}
+
+/// What the Business step shows of the owner's connection. Sent to the wizard as JSON, in
+/// camelCase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BusinessCheck {
+    /// The owner connected the bot and has not switched it off.
+    pub active: bool,
+    /// The bot may edit the bio.
+    pub can_edit_bio: bool,
+    /// The bot may act in the owner's chats; the step asks for none of it.
+    pub reaches_chats: bool,
+    /// The step's check passes: active, with the bio right. Reaching chats does not stop it:
+    /// Telegram keeps some message rights on whatever the user clears.
+    pub ready: bool,
+}
+
+impl BusinessCheck {
+    /// The check of `connection`; `None` when the owner has none.
+    #[must_use]
+    pub fn of(connection: Option<&BusinessConnection>) -> Self {
+        let active = connection.is_some_and(|connection| connection.is_enabled);
+        let rights = connection
+            .and_then(|connection| connection.rights)
+            .unwrap_or_default();
+        Self {
+            active,
+            can_edit_bio: rights.can_edit_bio,
+            reaches_chats: rights.reach_chats(),
+            ready: active && rights.can_edit_bio,
+        }
+    }
+}
+
+/// Asks Telegram for the owner's Business connection as it is now.
+///
+/// # Errors
+///
+/// A [`TokenCheckError`] if Telegram does not answer.
+pub async fn check_business(bot: &Bot, state: &State) -> Result<BusinessCheck, TokenCheckError> {
+    let (Some(owner), Some(link)) = (&state.owner, &state.business) else {
+        return Ok(BusinessCheck::of(None));
+    };
+    let connection = bot.get_business_connection(&link.connection_id).await?;
+    Ok(BusinessCheck::of(
+        Some(&connection).filter(|connection| connection.user.id == owner.id),
+    ))
 }
 
 //region Unit Tests
@@ -282,7 +348,8 @@ pub fn bind(
 )]
 mod tests {
     use super::*;
-    use crate::telegram::{Chat, ChatKind, Message, fake_api};
+    use crate::state::BusinessLink;
+    use crate::telegram::{BusinessBotRights, Chat, ChatKind, Message, fake_api};
 
     const BOT: UserId = UserId(1000);
 
@@ -380,7 +447,7 @@ mod tests {
     #[test]
     fn binding_keeps_the_owner_and_the_offset_read() {
         let file = scratch("bind");
-        let owner = bind(&file, BOT, &user(42), Some(9)).unwrap();
+        let owner = bind(&file, BOT, &user(42), Some(9), None).unwrap();
         let state = file.load().unwrap();
         assert_eq!(state.bot, Some(BOT));
         assert_eq!(state.owner, Some(owner));
@@ -396,8 +463,139 @@ mod tests {
             ..State::default()
         })
         .unwrap();
-        bind(&file, BOT, &user(42), Some(9)).unwrap();
+        bind(&file, BOT, &user(42), Some(9), None).unwrap();
         assert_eq!(file.load().unwrap().update_offset, Some(20));
+    }
+
+    fn connection(
+        from: i64,
+        rights: Option<BusinessBotRights>,
+        is_enabled: bool,
+    ) -> BusinessConnection {
+        BusinessConnection {
+            id: "conn".to_owned(),
+            user: user(from),
+            rights,
+            is_enabled,
+        }
+    }
+
+    fn bio_only() -> Option<BusinessBotRights> {
+        Some(BusinessBotRights {
+            can_edit_bio: true,
+            ..BusinessBotRights::default()
+        })
+    }
+
+    #[test]
+    fn a_connection_made_before_binding_is_kept_with_the_owner() {
+        let mut search = OwnerSearch::new(BOT, None);
+        search.take(vec![
+            Update {
+                update_id: 4,
+                message: None,
+                business_connection: Some(connection(42, bio_only(), true)),
+            },
+            start(5, 42, ChatKind::Private),
+        ]);
+        let made = search.connection_of(UserId(42)).cloned();
+        assert!(made.is_some());
+        let file = scratch("connection");
+        bind(&file, BOT, &user(42), search.offset(), made).unwrap();
+        assert_eq!(
+            file.load().unwrap().business,
+            Some(BusinessLink {
+                connection_id: "conn".to_owned(),
+                can_edit_bio: true,
+                is_enabled: true,
+            })
+        );
+    }
+
+    #[test]
+    fn business_is_ready_when_active_with_the_bio_right() {
+        let ready = BusinessCheck::of(Some(&connection(42, bio_only(), true)));
+        assert_eq!(
+            ready,
+            BusinessCheck {
+                active: true,
+                can_edit_bio: true,
+                reaches_chats: false,
+                ready: true,
+            }
+        );
+        let chats = Some(BusinessBotRights {
+            can_edit_bio: true,
+            can_reply: true,
+            ..BusinessBotRights::default()
+        });
+        let reaching = BusinessCheck::of(Some(&connection(42, chats, true)));
+        assert!(reaching.reaches_chats && reaching.ready);
+    }
+
+    #[test]
+    fn business_is_not_ready_off_without_the_bio_right_or_unconnected() {
+        assert!(!BusinessCheck::of(Some(&connection(42, bio_only(), false))).ready);
+        assert!(!BusinessCheck::of(Some(&connection(42, None, true))).ready);
+        let none = BusinessCheck::of(None);
+        assert!(!none.active && !none.ready);
+    }
+
+    fn bound_state(business: bool) -> State {
+        State {
+            bot: Some(BOT),
+            owner: Some(Owner::from(&user(42))),
+            business: business.then(|| BusinessLink {
+                connection_id: "conn".to_owned(),
+                can_edit_bio: false,
+                is_enabled: false,
+            }),
+            ..State::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn business_check_asks_telegram_for_the_connection_now() {
+        let api = fake_api::serve(&[(
+            "getBusinessConnection",
+            r#"{"ok":true,"result":{"id":"conn","user":{"id":42,"is_bot":false,"first_name":"A"},
+                "user_chat_id":42,"date":0,"rights":{"can_edit_bio":true},"is_enabled":true}}"#,
+        )]);
+        let check = check_business(&api.bot, &bound_state(true)).await.unwrap();
+        assert!(check.ready);
+        assert_eq!(api.methods(), ["getBusinessConnection"]);
+    }
+
+    #[tokio::test]
+    async fn someone_elses_connection_does_not_count() {
+        let api = fake_api::serve(&[(
+            "getBusinessConnection",
+            r#"{"ok":true,"result":{"id":"conn","user":{"id":7,"is_bot":false,"first_name":"B"},
+                "user_chat_id":7,"date":0,"rights":{"can_edit_bio":true},"is_enabled":true}}"#,
+        )]);
+        let check = check_business(&api.bot, &bound_state(true)).await.unwrap();
+        assert!(!check.active);
+    }
+
+    #[tokio::test]
+    async fn no_connection_known_asks_nothing() {
+        let api = fake_api::serve(&[]);
+        let check = check_business(&api.bot, &bound_state(false)).await.unwrap();
+        assert!(!check.active);
+        assert!(api.methods().is_empty());
+    }
+
+    #[test]
+    fn business_check_serializes_in_the_shape_the_wizard_reads() {
+        assert_eq!(
+            serde_json::to_value(BusinessCheck::of(None)).unwrap(),
+            serde_json::json!({
+                "active": false,
+                "canEditBio": false,
+                "reachesChats": false,
+                "ready": false,
+            })
+        );
     }
 
     #[test]
