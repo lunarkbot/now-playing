@@ -26,7 +26,11 @@ export interface OwnerStatus {
 /** The event `src-tauri/src/commands/setup.rs` sends the status as. */
 const OWNER_EVENT = 'owner';
 
-function parsePerson(value: unknown, field: string): Person | null | Error {
+/** The person in `value` (`field` names it in an error), or `null` for none. */
+export function parsePerson(
+    value: unknown,
+    field: string,
+): Person | null | Error {
     if (value === null) {
         return null;
     }

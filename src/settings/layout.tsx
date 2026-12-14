@@ -28,7 +28,7 @@ export function Row({
     children,
 }: {
     label: string;
-    description: string;
+    description: ReactNode;
     disabled?: boolean;
     children: ReactNode;
 }) {

@@ -1,15 +1,12 @@
 import { ExternalLink } from 'lucide-react';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useState } from 'react';
 
 import { Button } from '@/components/ui/button.tsx';
 import { Pill } from '@/components/ui/pill.tsx';
 
 import { FAILURES, type TokenCheckError } from './bot.ts';
-import { emojiAccessGranted, requestEmojiAccess } from './emoji.ts';
+import { requestEmojiAccess, useEmojiGrant } from './emoji.ts';
 import { WizardPage } from './WizardPage.tsx';
-
-/** How often the step asks whether the engine has heard the owner's grant. */
-const GRANT_POLL_MS = 2_000;
 
 /** What a failed "Open Mini App" says: it is sent once, never again on its own. */
 const REQUEST_FAILURES: Record<TokenCheckError, string> = {
@@ -29,7 +26,7 @@ export function EmojiStep({
     /** Finishes setup without the emoji status: the bio alone. */
     onSkip: () => void;
 }) {
-    const { granted, problem } = useGrant();
+    const { granted, problem } = useEmojiGrant();
     const [sending, setSending] = useState(false);
     const [failure, setFailure] = useState<TokenCheckError | null>(null);
 
@@ -98,39 +95,6 @@ export function EmojiStep({
             </div>
         </WizardPage>
     );
-}
-
-/** The grant as last known (`null` until first answered), and why it cannot be heard. */
-function useGrant(): {
-    granted: boolean | null;
-    problem: TokenCheckError | null;
-} {
-    const [granted, setGranted] = useState<boolean | null>(null);
-    const [problem, setProblem] = useState<TokenCheckError | null>(null);
-    useEffect(() => {
-        let live = true;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const ask = () => {
-            void emojiAccessGranted().then((answer) => {
-                if (!live) {
-                    return;
-                }
-                if (typeof answer === 'boolean') {
-                    setGranted(answer);
-                    setProblem(null);
-                } else {
-                    setProblem(answer);
-                }
-                timer = setTimeout(ask, GRANT_POLL_MS);
-            });
-        };
-        ask();
-        return () => {
-            live = false;
-            clearTimeout(timer);
-        };
-    }, []);
-    return { granted, problem };
 }
 
 function StepRow({

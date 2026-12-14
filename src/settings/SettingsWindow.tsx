@@ -13,13 +13,15 @@ import {
     type Theme,
 } from './settings.ts';
 import { Sources } from './Sources.tsx';
+import { Telegram } from './Telegram.tsx';
 import { saveSettings } from './useSettings.ts';
 
-type Page = 'general' | 'sources' | 'emoji';
+type Page = 'general' | 'sources' | 'telegram' | 'emoji';
 
 const PAGES: readonly { page: Page; label: string }[] = [
     { page: 'general', label: 'General' },
     { page: 'sources', label: 'Sources' },
+    { page: 'telegram', label: 'Telegram' },
     { page: 'emoji', label: 'Emoji status' },
 ];
 
@@ -59,6 +61,7 @@ export function SettingsWindow({ settings }: { settings: Settings }) {
             <main className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto border-t border-border bg-layer px-8 pt-7 pb-8">
                 {page === 'general' && <General settings={settings} />}
                 {page === 'sources' && <Sources settings={settings} />}
+                {page === 'telegram' && <Telegram />}
                 {page === 'emoji' && <EmojiStatus settings={settings} />}
             </main>
         </div>

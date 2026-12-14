@@ -55,8 +55,7 @@ export function OwnerStep({
             lead="The bot only listens to its owner. Anyone else who writes to it is ignored."
             canContinue={owner !== null}
             onContinue={onDone}
-            // Once bound, the bot is set: another one needs the engine started over.
-            onBack={owner === null ? onBack : undefined}
+            onBack={onBack}
         >
             <div className="flex flex-col gap-4">
                 <div className="flex items-center gap-3">

@@ -13,6 +13,7 @@ const buttonVariants = cva(
                 outline:
                     'border border-input bg-card text-foreground hover:bg-accent',
                 ghost: 'border border-transparent text-foreground hover:bg-accent',
+                danger: 'border border-error-subtle-foreground bg-card text-error-subtle-foreground hover:bg-error-subtle',
             },
             size: {
                 default: 'h-8 px-3.5',
@@ -26,7 +27,7 @@ const buttonVariants = cva(
     },
 );
 
-/** A button in the design's variants: primary (accent fill), outline and ghost. */
+/** A button in the design's variants: primary (accent fill), outline, ghost and danger. */
 export function Button({
     className,
     variant,

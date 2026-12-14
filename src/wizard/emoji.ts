@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { useEffect, useState } from 'react';
 
 import { parseTokenCheckError, type TokenCheckError } from './bot.ts';
 
@@ -23,4 +24,40 @@ export async function emojiAccessGranted(): Promise<boolean | TokenCheckError> {
     } catch (error: unknown) {
         return parseTokenCheckError(error);
     }
+}
+
+/** How often the grant is asked for while a window shows it. */
+const GRANT_POLL_MS = 2_000;
+
+/** The grant as last known (`null` until first answered), and why it cannot be heard. */
+export function useEmojiGrant(): {
+    granted: boolean | null;
+    problem: TokenCheckError | null;
+} {
+    const [granted, setGranted] = useState<boolean | null>(null);
+    const [problem, setProblem] = useState<TokenCheckError | null>(null);
+    useEffect(() => {
+        let live = true;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const ask = () => {
+            void emojiAccessGranted().then((answer) => {
+                if (!live) {
+                    return;
+                }
+                if (typeof answer === 'boolean') {
+                    setGranted(answer);
+                    setProblem(null);
+                } else {
+                    setProblem(answer);
+                }
+                timer = setTimeout(ask, GRANT_POLL_MS);
+            });
+        };
+        ask();
+        return () => {
+            live = false;
+            clearTimeout(timer);
+        };
+    }, []);
+    return { granted, problem };
 }
