@@ -18,6 +18,7 @@ import { AppMark } from '@/components/AppGlyph.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import { Pill } from '@/components/ui/pill.tsx';
 import { cn } from '@/lib/utils.ts';
+import { useWindowFocused } from '@/lib/useWindowFocused.ts';
 
 import { pictureUrl } from '@/settings/emojiFiles.ts';
 
@@ -415,10 +416,15 @@ function EmojiStatusLine({ status }: { status: ShownEmojiStatus }) {
     );
 }
 
-/** The emoji's still picture; the stand-in tile until it loads, or if it cannot. */
+/**
+ * The emoji's still picture; the stand-in tile until it loads, or if it cannot. A picture
+ * that failed is asked for again the next time the flyout opens: the failure may have passed.
+ */
 function EmojiStill({ id }: { id: string }) {
-    // The id whose picture loaded: another id shows the stand-in until its own does.
+    // The ids whose picture loaded and failed: another id starts over.
     const [loaded, setLoaded] = useState<string | null>(null);
+    const [failed, setFailed] = useState<string | null>(null);
+    const focused = useWindowFocused();
     const shown = loaded === id;
     return (
         <span
@@ -429,21 +435,25 @@ function EmojiStill({ id }: { id: string }) {
             )}
         >
             {!shown && <Smile className="size-3.5" />}
-            <img
-                src={pictureUrl(id)}
-                alt=""
-                draggable={false}
-                onLoad={() => {
-                    setLoaded(id);
-                }}
-                onError={() => {
-                    setLoaded(null);
-                }}
-                className={cn(
-                    'absolute inset-0 size-full',
-                    !shown && 'invisible',
-                )}
-            />
+            {(focused || failed !== id) && (
+                <img
+                    src={pictureUrl(id)}
+                    alt=""
+                    draggable={false}
+                    onLoad={() => {
+                        setLoaded(id);
+                        setFailed(null);
+                    }}
+                    onError={() => {
+                        setLoaded(null);
+                        setFailed(id);
+                    }}
+                    className={cn(
+                        'absolute inset-0 size-full',
+                        !shown && 'invisible',
+                    )}
+                />
+            )}
         </span>
     );
 }
