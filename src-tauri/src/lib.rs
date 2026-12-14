@@ -8,6 +8,8 @@ pub mod apps;
 pub mod commands;
 pub mod emoji_access;
 #[cfg(windows)]
+pub mod emoji_pictures;
+#[cfg(windows)]
 pub mod engine;
 #[cfg(windows)]
 pub mod flyout;
@@ -42,6 +44,15 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {}));
     #[cfg(windows)]
     let builder = builder
+        .register_asynchronous_uri_scheme_protocol(
+            emoji_pictures::SCHEME,
+            |_context, request, responder| {
+                let path = request.uri().path().to_owned();
+                tauri::async_runtime::spawn(async move {
+                    responder.respond(emoji_pictures::respond(&path).await);
+                });
+            },
+        )
         .invoke_handler(tauri::generate_handler![
             commands::flyout::fit_flyout,
             commands::flyout::get_snapshot,
@@ -53,6 +64,7 @@ pub fn run() {
             commands::settings::open_settings,
             commands::settings::remove_emoji,
             commands::settings::remove_player,
+            commands::settings::set_all_emoji_picked,
             commands::settings::set_emoji_picked,
             commands::settings::set_fixed_emoji,
             commands::settings::set_player_allowed,

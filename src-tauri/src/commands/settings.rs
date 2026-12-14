@@ -74,6 +74,16 @@ pub async fn set_emoji_picked(
     store(&app)?.set_emoji_picked(&id, picked)
 }
 
+/// Lets the random modes pick every emoji of the set, or none; returns the settings as kept.
+///
+/// # Errors
+///
+/// A [`SettingsError`] if the settings cannot be saved.
+#[tauri::command]
+pub async fn set_all_emoji_picked(app: AppHandle, picked: bool) -> Result<Settings, SettingsError> {
+    store(&app)?.set_all_emoji_picked(picked)
+}
+
 /// Makes the emoji `id` the fixed one, or none; returns the settings as kept.
 ///
 /// # Errors

@@ -471,6 +471,22 @@ impl SettingsStore {
         })
     }
 
+    /// Lets the random modes pick every emoji of the set, or none.
+    ///
+    /// # Errors
+    ///
+    /// A [`SettingsError`] if the settings cannot be saved.
+    pub fn set_all_emoji_picked(&self, picked: bool) -> Result<Settings, SettingsError> {
+        self.change(|settings| {
+            let mut changed = false;
+            for emoji in &mut settings.emoji_set {
+                changed |= emoji.picked != picked;
+                emoji.picked = picked;
+            }
+            changed
+        })
+    }
+
     /// Makes the emoji `id` the fixed one, or, with `chosen` false, leaves none fixed if it was.
     ///
     /// # Errors
@@ -641,6 +657,18 @@ mod tests {
             Err(SettingsError::EmojiId(_))
         ));
         assert!(store.current().emoji_set.is_empty());
+    }
+
+    #[test]
+    fn all_emoji_are_picked_or_none() {
+        let (store, _) = scratch_store("emoji-all");
+        store.add_emoji("111").unwrap();
+        store.add_emoji("222").unwrap();
+        store.set_emoji_picked("111", false).unwrap();
+        let kept = store.set_all_emoji_picked(true).unwrap();
+        assert_eq!(kept.emoji_set, [in_set("111", true), in_set("222", true)]);
+        let kept = store.set_all_emoji_picked(false).unwrap();
+        assert_eq!(kept.emoji_set, [in_set("111", false), in_set("222", false)]);
     }
 
     #[test]

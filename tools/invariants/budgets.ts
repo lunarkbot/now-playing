@@ -51,6 +51,13 @@ export const ALLOWED_HOSTS: ReadonlyMap<string, AllowedHost> = new Map([
             files: ['src-tauri/tauri.conf.json'],
         },
     ],
+    [
+        'emoji.localhost',
+        {
+            reason: "The app's own protocol for emoji pictures, served by Rust from its cache, named in the CSP; never leaves the machine",
+            files: ['src-tauri/tauri.conf.json'],
+        },
+    ],
 ]);
 
 /**
