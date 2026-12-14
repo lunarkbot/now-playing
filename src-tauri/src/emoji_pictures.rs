@@ -1,22 +1,35 @@
-//! Still pictures of custom emoji for the windows: fetched from Telegram in Rust, kept in the
-//! app data and served on the [`SCHEME`] protocol, so the file URL, which carries the bot
-//! token, never reaches a window.
+//! Pictures and animations of custom emoji for the windows: fetched from Telegram in Rust,
+//! kept in the app data and served on the [`SCHEME`] protocol, so the file URL, which carries
+//! the bot token, never reaches a window.
 
 use std::future::Future;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::Semaphore;
 
-use tauri::http::header::{CONTENT_TYPE, HeaderValue};
+use flate2::read::GzDecoder;
+use tauri::http::header::{ACCESS_CONTROL_ALLOW_ORIGIN, CONTENT_TYPE, HeaderValue};
 use tauri::http::{Response, StatusCode};
 
 use crate::state::{StateError, app_data_dir};
 use crate::telegram::{Bot, CustomEmojiId, Sticker, TelegramError};
 use crate::token::{BotToken, TokenError};
 
-/// The protocol the windows load pictures from, as `http://emoji.localhost/<id>` on Windows.
+/// The protocol the windows load pictures from, as `http://emoji.localhost/<id>` on Windows,
+/// and animations, as `…/<id>.animation`.
 pub const SCHEME: &str = "emoji";
+
+/// What an animation's address adds to the emoji id, and its kept file to the id.
+const ANIMATION: &str = ".animation";
+
+/// The largest Lottie JSON a TGS may unpack to: a few hundred kilobytes is usual, and a
+/// small TGS can unpack to gigabytes.
+const MAX_LOTTIE_BYTES: u64 = 2 * 1024 * 1024;
+
+/// What a window is served: the bytes and their content type.
+type Served = (Vec<u8>, &'static str);
 
 /// The folder under the app data that keeps the pictures, one file per emoji id.
 const CACHE_DIR: &str = "emoji";
@@ -35,7 +48,7 @@ enum PictureError {
     NoToken,
     #[error("Telegram has no still picture of this emoji")]
     NoPicture,
-    #[error("the file is no picture a window can show")]
+    #[error("the file is no picture or animation a window can show")]
     NotAPicture,
     #[error(transparent)]
     Token(#[from] TokenError),
@@ -45,35 +58,46 @@ enum PictureError {
     State(#[from] StateError),
 }
 
-/// Answers a window's request for `path` (`/<custom emoji id>`): the picture, or 404 while
-/// there is none, which leaves the stand-in tile.
+/// Answers a window's request for `path`: `/<custom emoji id>` the picture, `/<id>.animation`
+/// the animation. 404 while there is none: the picture, or the stand-in tile, stays.
 pub async fn respond(path: &str) -> Response<Vec<u8>> {
-    // Only digits pass, so the id is safe as a file name.
-    let Ok(id) = CustomEmojiId::parse(path.trim_start_matches('/')) else {
-        return empty(StatusCode::BAD_REQUEST);
+    let name = path.trim_start_matches('/');
+    let (text, animated) = match name.strip_suffix(ANIMATION) {
+        Some(text) => (text, true),
+        None => (name, false),
     };
-    let picture = match app_data_dir() {
-        Ok(dir) => picture(&dir.join(CACHE_DIR), &id, fetch(&id)).await,
+    // Only digits pass, so the id is safe as a file name.
+    let Ok(id) = CustomEmojiId::parse(text) else {
+        return response(StatusCode::BAD_REQUEST, None);
+    };
+    let served = match app_data_dir() {
+        Ok(dir) if animated => animation(&dir.join(CACHE_DIR), &id, fetch_animation(&id)).await,
+        Ok(dir) => picture(&dir.join(CACHE_DIR), &id, fetch(&id))
+            .await
+            .map(Some),
         Err(error) => Err(error.into()),
     };
-    match picture {
-        Ok((bytes, kind)) => {
-            let mut response = Response::new(bytes);
-            response
-                .headers_mut()
-                .insert(CONTENT_TYPE, HeaderValue::from_static(kind));
-            response
-        }
+    match served {
+        Ok(Some(served)) => response(StatusCode::OK, Some(served)),
+        Ok(None) => response(StatusCode::NOT_FOUND, None),
         Err(error) => {
-            eprintln!("no picture for emoji {}: {error}", id.as_str());
-            empty(StatusCode::NOT_FOUND)
+            eprintln!("nothing to show of emoji {}: {error}", id.as_str());
+            response(StatusCode::NOT_FOUND, None)
         }
     }
 }
 
-fn empty(status: StatusCode) -> Response<Vec<u8>> {
-    let mut response = Response::new(Vec::new());
+fn response(status: StatusCode, served: Option<Served>) -> Response<Vec<u8>> {
+    let (bytes, kind) = served.unwrap_or_default();
+    let mut response = Response::new(bytes);
     *response.status_mut() = status;
+    let headers = response.headers_mut();
+    if !kind.is_empty() {
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static(kind));
+    }
+    // A window reads an animation with `fetch` from its own origin. Only this app's windows
+    // can reach the scheme at all.
+    headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
     response
 }
 
@@ -104,6 +128,68 @@ async fn picture(
     Ok((bytes, kind))
 }
 
+/// The animation of `id`: kept in `dir`, else from `fetched`, which is kept once it proves
+/// one. `None` for an emoji that does not move, kept as an empty file so it is asked once.
+async fn animation(
+    dir: &Path,
+    id: &CustomEmojiId,
+    fetched: impl Future<Output = Result<Option<Vec<u8>>, PictureError>>,
+) -> Result<Option<Served>, PictureError> {
+    let kept = dir.join(format!("{}{ANIMATION}", id.as_str()));
+    if let Some(animation) = read_animation(&kept) {
+        return Ok(animation);
+    }
+    // Never closed. A request for the same animation that waited here finds it kept.
+    let _permit = FETCHES.acquire().await.ok();
+    if let Some(animation) = read_animation(&kept) {
+        return Ok(animation);
+    }
+    let bytes = fetched.await?.unwrap_or_default();
+    let served = if bytes.is_empty() {
+        None
+    } else {
+        Some(playable(&bytes).ok_or(PictureError::NotAPicture)?)
+    };
+    if let Err(error) = keep(dir, &kept, &bytes) {
+        eprintln!(
+            "could not keep the animation of emoji {}: {error}",
+            id.as_str()
+        );
+    }
+    Ok(served)
+}
+
+/// What is kept at `path`: `Some(None)` for an emoji that does not move, `None` when nothing
+/// usable is kept.
+fn read_animation(path: &Path) -> Option<Option<Served>> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.is_empty() {
+        return Some(None);
+    }
+    playable(&bytes).map(Some)
+}
+
+/// What a window plays of a sticker's own file: a WebM as it is, a TGS unpacked to the Lottie
+/// JSON it holds; `None` for anything else.
+fn playable(bytes: &[u8]) -> Option<Served> {
+    if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return Some((bytes.to_vec(), "video/webm"));
+    }
+    if !bytes.starts_with(&[0x1F, 0x8B]) {
+        return None;
+    }
+    let mut json = Vec::new();
+    GzDecoder::new(bytes)
+        .take(MAX_LOTTIE_BYTES + 1)
+        .read_to_end(&mut json)
+        .ok()?;
+    if json.len() as u64 > MAX_LOTTIE_BYTES {
+        return None;
+    }
+    serde_json::from_slice::<serde::de::IgnoredAny>(&json).ok()?;
+    Some((json, "application/json"))
+}
+
 fn read_kept(path: &Path) -> Option<(Vec<u8>, &'static str)> {
     let bytes = std::fs::read(path).ok()?;
     let kind = content_type(&bytes)?;
@@ -130,14 +216,37 @@ async fn fetch(id: &CustomEmojiId) -> Result<Vec<u8>, PictureError> {
 }
 
 async fn fetch_with(bot: &Bot, id: &CustomEmojiId) -> Result<Vec<u8>, PictureError> {
-    let stickers = bot
-        .get_custom_emoji_stickers(std::slice::from_ref(id))
-        .await?;
-    let file_id = stickers
-        .iter()
+    let sticker = sticker(bot, id).await?;
+    let file_id = sticker.picture().ok_or(PictureError::NoPicture)?;
+    download(bot, file_id).await
+}
+
+/// Fetches the animation of `id` with the stored token's bot; `None` if it does not move.
+async fn fetch_animation(id: &CustomEmojiId) -> Result<Option<Vec<u8>>, PictureError> {
+    let token = BotToken::load()?.ok_or(PictureError::NoToken)?;
+    fetch_animation_with(&Bot::new(&token)?, id).await
+}
+
+async fn fetch_animation_with(
+    bot: &Bot,
+    id: &CustomEmojiId,
+) -> Result<Option<Vec<u8>>, PictureError> {
+    let sticker = sticker(bot, id).await?;
+    if !sticker.moves() {
+        return Ok(None);
+    }
+    download(bot, &sticker.file_id).await.map(Some)
+}
+
+async fn sticker(bot: &Bot, id: &CustomEmojiId) -> Result<Sticker, PictureError> {
+    bot.get_custom_emoji_stickers(std::slice::from_ref(id))
+        .await?
+        .into_iter()
         .find(|sticker| sticker.custom_emoji_id.as_ref() == Some(id))
-        .and_then(Sticker::picture)
-        .ok_or(PictureError::NoPicture)?;
+        .ok_or(PictureError::NoPicture)
+}
+
+async fn download(bot: &Bot, file_id: &str) -> Result<Vec<u8>, PictureError> {
     let path = bot
         .get_file(file_id)
         .await?
@@ -274,9 +383,95 @@ mod tests {
         assert!(matches!(shown, Err(PictureError::NoPicture)), "{shown:?}");
     }
 
+    fn gzip(bytes: &[u8]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(bytes).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    const WEBM: &[u8] = &[0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81];
+
+    #[test]
+    fn a_webm_plays_as_it_is_and_a_tgs_as_its_lottie_json() {
+        assert_eq!(playable(WEBM), Some((WEBM.to_vec(), "video/webm")));
+        let lottie = br#"{"v":"5.5.2","fr":60,"layers":[]}"#;
+        assert_eq!(
+            playable(&gzip(lottie)),
+            Some((lottie.to_vec(), "application/json"))
+        );
+    }
+
+    #[test]
+    fn nothing_else_plays() {
+        assert_eq!(playable(&gzip(b"not json")), None);
+        assert_eq!(playable(WEBP), None);
+        assert_eq!(playable(&[0x1F, 0x8B, 0x08, 0x00]), None, "a cut-off gzip");
+        // Unpacks past the limit; cut off at it, it would still read as JSON.
+        let past = usize::try_from(MAX_LOTTIE_BYTES).unwrap() + 1;
+        let bomb = gzip(format!("{{}}{}", " ".repeat(past)).as_bytes());
+        assert!(bomb.len() < 16 * 1024);
+        assert_eq!(playable(&bomb), None);
+    }
+
+    #[tokio::test]
+    async fn an_emoji_that_does_not_move_is_asked_about_once() {
+        let dir = scratch("still-animation");
+        let none = animation(&dir, &id(), async { Ok(None) }).await.unwrap();
+        assert_eq!(none, None);
+        let again = animation(&dir, &id(), async { Err(PictureError::NoToken) }).await;
+        assert!(matches!(again, Ok(None)), "asked again: {again:?}");
+    }
+
+    #[tokio::test]
+    async fn a_fetched_animation_is_kept_and_anything_else_is_not() {
+        let dir = scratch("animation");
+        let refused = animation(&dir, &id(), async { Ok(Some(WEBP.to_vec())) }).await;
+        assert!(
+            matches!(refused, Err(PictureError::NotAPicture)),
+            "{refused:?}"
+        );
+        assert!(
+            !dir.join(format!("{ID}{ANIMATION}")).exists(),
+            "kept what plays not"
+        );
+
+        let played = animation(&dir, &id(), async { Ok(Some(WEBM.to_vec())) }).await;
+        assert_eq!(played.unwrap(), Some((WEBM.to_vec(), "video/webm")));
+        let kept = animation(&dir, &id(), async { Err(PictureError::NoToken) }).await;
+        assert_eq!(kept.unwrap(), Some((WEBM.to_vec(), "video/webm")));
+    }
+
+    #[tokio::test]
+    async fn an_animated_emoji_plays_its_own_file_and_a_still_one_nothing() {
+        let api = fake_api::serve(&[
+            sticker(
+                r#"{"ok":true,"result":[{"file_id":"own","is_animated":true,"is_video":false,"thumbnail":{"file_id":"thumb"},"custom_emoji_id":"5368324170671202286"}]}"#,
+            ),
+            GET_FILE,
+            ("file_0.webp", "RIFF"),
+        ]);
+        fetch_animation_with(&api.bot, &id()).await.unwrap();
+        let (_, asked) = &api.calls()[1];
+        assert_eq!(asked, r#"{"file_id":"own"}"#);
+
+        let api = fake_api::serve(&[sticker(
+            r#"{"ok":true,"result":[{"file_id":"own","is_animated":false,"is_video":false,"custom_emoji_id":"5368324170671202286"}]}"#,
+        )]);
+        assert_eq!(fetch_animation_with(&api.bot, &id()).await.unwrap(), None);
+        assert_eq!(api.methods(), ["getCustomEmojiStickers"]);
+    }
+
     #[tokio::test]
     async fn a_request_for_anything_but_an_id_is_refused() {
-        for path in ["/..%2Fstate.json", "/../state.json", "/0", "/abc"] {
+        for path in [
+            "/..%2Fstate.json",
+            "/../state.json",
+            "/0",
+            "/abc",
+            "/1.animation.animation",
+            "/.animation",
+        ] {
             assert_eq!(
                 respond(path).await.status(),
                 StatusCode::BAD_REQUEST,

@@ -251,10 +251,16 @@ pub struct Sticker {
 }
 
 impl Sticker {
+    /// Whether it is an animation or a video rather than a still picture.
+    #[must_use]
+    pub fn moves(&self) -> bool {
+        self.is_animated || self.is_video
+    }
+
     /// The file to show it with as a still picture: its own when static, else its thumbnail.
     #[must_use]
     pub fn picture(&self) -> Option<&str> {
-        if self.is_animated || self.is_video {
+        if self.moves() {
             self.thumbnail
                 .as_ref()
                 .map(|thumbnail| thumbnail.file_id.as_str())
