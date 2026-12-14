@@ -156,4 +156,24 @@
   html.no-native-backdrop .flyout-surface {
     background-color: var(--popover);
   }
+
+  /* Over Acrylic the blocks let the desktop through too: solid ones stand out over a light
+     one. Without Acrylic they keep their solid colors. */
+  html:not(.no-native-backdrop) .flyout-surface {
+    --well: rgb(255 255 255 / 0.6);
+    --card: rgb(255 255 255 / 0.6);
+    --secondary: rgb(0 0 0 / 0.045);
+    --border: rgb(0 0 0 / 0.09);
+    --primary-subtle: rgb(132 204 22 / 0.18);
+    --error-subtle: rgb(220 38 38 / 0.1);
+  }
+
+  html.dark:not(.no-native-backdrop) .flyout-surface {
+    --well: rgb(24 24 24 / 0.6);
+    --card: rgb(24 24 24 / 0.6);
+    --secondary: rgb(255 255 255 / 0.06);
+    --border: rgb(255 255 255 / 0.08);
+    --primary-subtle: rgb(163 230 53 / 0.14);
+    --error-subtle: rgb(248 113 113 / 0.14);
+  }
 }

@@ -322,7 +322,7 @@ function CopyButton({ text }: { text: string }) {
             {copied && (
                 <span
                     role="status"
-                    className="absolute right-[-4px] bottom-[calc(100%+6px)] rounded-[6px] bg-foreground px-2 py-1 text-[11.5px] leading-4 font-medium whitespace-nowrap text-card"
+                    className="absolute right-[-4px] bottom-[calc(100%+6px)] rounded-[6px] bg-foreground px-2 py-1 text-[11.5px] leading-4 font-medium whitespace-nowrap text-background"
                 >
                     Copied
                 </span>
