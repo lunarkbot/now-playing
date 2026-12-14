@@ -7,6 +7,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::media::Track;
+use crate::problem::Problem;
 use crate::state::{BusinessLink, OriginalBio, OriginalEmojiStatus, State, StateError, StateFile};
 use crate::telegram::{Bot, EmojiStatus, TelegramError, UserId};
 
@@ -403,6 +404,25 @@ pub async fn restore_emoji_status(
         s.written_emoji_status = None;
     })?;
     Ok(true)
+}
+
+/// Whether a failed change may succeed if tried again later: Telegram out of reach, busy or
+/// rate limiting, or a state file that could not be saved. A refusal, a rejected token or a
+/// missing Business connection stays until the user acts.
+#[must_use]
+pub fn may_pass(error: &ProfileError) -> bool {
+    match error {
+        ProfileError::Telegram(TelegramError::Api {
+            code, retry_after, ..
+        }) => retry_after.is_some() || *code >= 500,
+        ProfileError::Telegram(error) => Problem::of_telegram(error) == Problem::Offline,
+        ProfileError::State(_) => true,
+        ProfileError::NoOwner
+        | ProfileError::NoBusinessLink
+        | ProfileError::BusinessLinkDisabled
+        | ProfileError::NoBioRight
+        | ProfileError::BioTooLong(_) => false,
+    }
 }
 
 /// Telegram turned the request down for good, as it does the emoji status of a user who has
@@ -864,6 +884,24 @@ mod tests {
         assert_eq!(state.written_emoji_status, None);
         assert!(!state.emoji_status_granted);
         assert_eq!(file.load().unwrap().original_emoji_status, None);
+    }
+
+    #[test]
+    fn only_a_failure_that_may_pass_is_worth_waiting_for() {
+        let api = |code, retry_after| {
+            ProfileError::Telegram(TelegramError::Api {
+                method: "setBusinessAccountBio",
+                code,
+                description: String::new(),
+                retry_after,
+            })
+        };
+        assert!(may_pass(&api(429, Some(5))));
+        assert!(may_pass(&api(502, None)));
+        assert!(!may_pass(&api(401, None)));
+        assert!(!may_pass(&api(403, None)));
+        assert!(!may_pass(&ProfileError::NoBusinessLink));
+        assert!(!may_pass(&ProfileError::NoBioRight));
     }
 
     #[tokio::test]

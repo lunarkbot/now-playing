@@ -67,6 +67,21 @@ impl State {
     }
 }
 
+impl State {
+    /// Forgets the bot and all that belonged to it, as [`State::use_bot`] does for another
+    /// bot. The user's own saved bio and status stay: a bot set up later may still put them
+    /// back.
+    pub fn forget_bot(&mut self) {
+        *self = Self {
+            original_bio: self.original_bio.take(),
+            original_emoji_status: self.original_emoji_status.take(),
+            written_bio: self.written_bio.take(),
+            written_emoji_status: self.written_emoji_status.take(),
+            ..Self::default()
+        };
+    }
+}
+
 /// The Telegram user the bot works for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Owner {
@@ -312,6 +327,23 @@ mod tests {
         assert_eq!(state.original_emoji_status, kept.original_emoji_status);
         assert_eq!(state.written_bio, kept.written_bio);
         assert_eq!(state.written_emoji_status, kept.written_emoji_status);
+    }
+
+    #[test]
+    fn forgetting_the_bot_keeps_only_the_users_own_profile() {
+        let mut state = sample();
+        state.forget_bot();
+        let kept = sample();
+        assert_eq!(
+            state,
+            State {
+                original_bio: kept.original_bio,
+                original_emoji_status: kept.original_emoji_status,
+                written_bio: kept.written_bio,
+                written_emoji_status: kept.written_emoji_status,
+                ..State::default()
+            }
+        );
     }
 
     #[test]

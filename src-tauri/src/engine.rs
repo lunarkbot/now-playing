@@ -80,9 +80,32 @@ impl StartError {
 /// A request to put the user's own profile back and stop, answered once done.
 type StopRequest = oneshot::Sender<()>;
 
+/// A request to start over from what is stored, answered once the run before is over.
+enum Restart {
+    /// Opens again with the token stored now, after putting the user's own profile back.
+    Reopen(oneshot::Sender<()>),
+    /// Puts the user's own profile back, then forgets the token and the owner.
+    Forget(oneshot::Sender<Result<(), ForgetError>>),
+}
+
+/// The token and the owner could not be forgotten.
+#[derive(Debug, thiserror::Error)]
+pub enum ForgetError {
+    /// The user's own profile could not be put back yet; without the token it never could.
+    #[error("could not put the user's own profile back: {0}")]
+    Restore(ProfileError),
+    #[error(transparent)]
+    Token(#[from] TokenError),
+    #[error(transparent)]
+    State(#[from] StateError),
+    #[error("the engine has stopped")]
+    Ended,
+}
+
 /// A handle to the running engine.
 pub struct Engine {
     stops: mpsc::Sender<StopRequest>,
+    restarts: mpsc::Sender<Restart>,
     snapshot: watch::Receiver<Snapshot>,
     paused: watch::Sender<bool>,
     /// Counts the user's retries; the engine and the poller each watch it.
@@ -96,21 +119,21 @@ impl Engine {
     #[must_use]
     pub fn start(store: SettingsStore, power: mpsc::UnboundedReceiver<PowerEvent>) -> Self {
         let (stops, stop_requests) = mpsc::channel(1);
+        let (restarts, restart_requests) = mpsc::channel(1);
         let (publish, snapshot) = watch::channel(Snapshot::empty(None));
         let (paused, pause_requests) = watch::channel(false);
         let pause_control = paused.clone();
         let (retries, retry_requests) = watch::channel(0);
-        async_runtime::spawn(run(
-            stop_requests,
-            pause_requests,
-            retry_requests,
-            pause_control,
-            store,
-            power,
-            publish,
-        ));
+        let requests = Requests {
+            stops: stop_requests,
+            restarts: restart_requests,
+            pauses: pause_requests,
+            retries: retry_requests,
+        };
+        async_runtime::spawn(run(requests, pause_control, store, power, publish));
         Self {
             stops,
+            restarts,
             snapshot,
             paused,
             retries,
@@ -141,6 +164,32 @@ impl Engine {
             .send_modify(|count| *count = count.wrapping_add(1));
     }
 
+    /// Starts over with the token stored now: a running engine puts the user's own profile
+    /// back first, since another bot may not be allowed to. Returns once the run before is
+    /// over.
+    pub async fn restart(&self) {
+        let (reply, done) = oneshot::channel();
+        if self.restarts.send(Restart::Reopen(reply)).await.is_ok() {
+            let _ = done.await;
+        }
+    }
+
+    /// Puts the user's own profile back, then forgets the stored token and the owner; the
+    /// engine then waits for setup.
+    ///
+    /// # Errors
+    ///
+    /// A [`ForgetError`] if the profile could not be put back for a reason that may pass,
+    /// which keeps the token, or the token or the state could not be changed.
+    pub async fn forget(&self) -> Result<(), ForgetError> {
+        let (reply, done) = oneshot::channel();
+        self.restarts
+            .send(Restart::Forget(reply))
+            .await
+            .map_err(|_| ForgetError::Ended)?;
+        done.await.map_err(|_| ForgetError::Ended)?
+    }
+
     /// Marks the engine as stopping. Returns `false` if it already was.
     pub fn begin_stop(&self) -> bool {
         !self.stopping.swap(true, Ordering::SeqCst)
@@ -166,133 +215,189 @@ impl Engine {
     }
 }
 
+/// What the [`Engine`] handle asks of the run.
+struct Requests {
+    stops: mpsc::Receiver<StopRequest>,
+    restarts: mpsc::Receiver<Restart>,
+    pauses: watch::Receiver<bool>,
+    retries: watch::Receiver<u64>,
+}
+
 async fn run(
-    mut stop_requests: mpsc::Receiver<StopRequest>,
-    mut pause_requests: watch::Receiver<bool>,
-    mut retry_requests: watch::Receiver<u64>,
+    requests: Requests,
     pause_control: watch::Sender<bool>,
     store: SettingsStore,
     mut power: mpsc::UnboundedReceiver<PowerEvent>,
     publish: watch::Sender<Snapshot>,
 ) {
+    let Requests {
+        stops: mut stop_requests,
+        restarts: mut restart_requests,
+        pauses: mut pause_requests,
+        retries: mut retry_requests,
+    } = requests;
     let mut settings = store.subscribe();
-    let mut core = loop {
-        match Core::open(pause_control.clone()).await {
-            Ok(core) => break core,
-            Err(error) => {
-                eprintln!("Now Playing Status is idle: {error}");
-                publish.send_replace(error.snapshot());
-                loop {
-                    tokio::select! {
-                        biased;
-                        stop = stop_requests.recv() => {
-                            if let Some(reply) = stop {
-                                let _ = reply.send(());
+    'open: loop {
+        let mut core = loop {
+            match Core::open(pause_control.clone()).await {
+                Ok(core) => break core,
+                Err(error) => {
+                    eprintln!("Now Playing Status is idle: {error}");
+                    publish.send_replace(error.snapshot());
+                    loop {
+                        tokio::select! {
+                            biased;
+                            stop = stop_requests.recv() => {
+                                if let Some(reply) = stop {
+                                    let _ = reply.send(());
+                                }
+                                return;
                             }
-                            return;
-                        }
-                        // Nothing of the app's is in the profile to put back: let it sleep.
-                        Some(event) = power.recv() => {
-                            if let PowerEvent::Suspending { ready, .. } = event {
-                                let _ = ready.send(());
+                            // Nothing of the app's is in the profile to put back: let it sleep.
+                            Some(event) = power.recv() => {
+                                if let PowerEvent::Suspending { ready, .. } = event {
+                                    let _ = ready.send(());
+                                }
+                            }
+                            Ok(()) = retry_requests.changed() => break,
+                            // Nothing runs, so nothing of the app's is in the profile to put back.
+                            Some(request) = restart_requests.recv() => {
+                                request.answer(Ok(()));
+                                break;
                             }
                         }
-                        Ok(()) = retry_requests.changed() => break,
                     }
                 }
             }
-        }
-    };
-    core.paused = *pause_requests.borrow_and_update();
-    core.settings = settings.borrow_and_update().clone();
-    // The snapshot from before the start would stand through the first loop's network calls.
-    publish.send_replace(core.snapshot());
-    let (updates_sender, mut updates) = mpsc::channel(1);
-    let poller = async_runtime::spawn(poll_updates(
-        Arc::clone(&core.bot),
-        core.state.update_offset,
-        updates_sender,
-        Arc::clone(&core.poll_problem),
-        retry_requests.clone(),
-        Arc::clone(&core.wake_poller),
-    ));
-    let mut tick = tokio::time::interval(POLL_INTERVAL);
-    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        };
+        core.paused = *pause_requests.borrow_and_update();
+        core.settings = settings.borrow_and_update().clone();
+        // The snapshot from before the start would stand through the first loop's network calls.
+        publish.send_replace(core.snapshot());
+        let (updates_sender, mut updates) = mpsc::channel(1);
+        let poller = async_runtime::spawn(poll_updates(
+            Arc::clone(&core.bot),
+            core.state.update_offset,
+            updates_sender,
+            Arc::clone(&core.poll_problem),
+            retry_requests.clone(),
+            Arc::clone(&core.wake_poller),
+        ));
+        let mut tick = tokio::time::interval(POLL_INTERVAL);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
-    loop {
-        // In this order: a stop must not wait behind another write, nor a changed Business
-        // connection behind a write that would use the old one.
-        tokio::select! {
-            biased;
-            stop = stop_requests.recv() => {
-                poller.abort();
-                // The settings as they are now: a change may still wait behind this branch.
-                core.settings = settings.borrow_and_update().clone();
-                if core.settings.restore_on_quit_or_sleep {
-                    core.restore().await;
-                }
-                if let Some(reply) = stop {
-                    let _ = reply.send(());
-                }
-                return;
-            }
-            Some(event) = power.recv() => match event {
-                PowerEvent::Suspending { ready, deadline } => {
+        loop {
+            // In this order: a stop must not wait behind another write, nor a changed Business
+            // connection behind a write that would use the old one.
+            tokio::select! {
+                biased;
+                stop = stop_requests.recv() => {
+                    poller.abort();
+                    // The settings as they are now: a change may still wait behind this branch.
                     core.settings = settings.borrow_and_update().clone();
-                    // Read past its deadline, the event comes from a sleep already over.
-                    let left = deadline.saturating_duration_since(Instant::now());
-                    if !left.is_zero() && core.settings.restore_on_quit_or_sleep {
-                        core.asleep_since = Some(Instant::now());
-                        // Cut off when Windows stops waiting, or the loop would hang on a dead
-                        // network past the wake; a restore cut short is made after the wake.
-                        let _ = tokio::time::timeout(left, core.restore()).await;
+                    if core.settings.restore_on_quit_or_sleep {
+                        core.restore().await;
                     }
-                    let _ = ready.send(());
+                    if let Some(reply) = stop {
+                        let _ = reply.send(());
+                    }
+                    return;
                 }
-                PowerEvent::Resumed => {
-                    core.asleep_since = None;
+                Some(request) = restart_requests.recv() => {
+                    poller.abort();
+                    request.answer(core.restore_now().await);
+                    continue 'open;
+                }
+                Some(event) = power.recv() => match event {
+                    PowerEvent::Suspending { ready, deadline } => {
+                        core.settings = settings.borrow_and_update().clone();
+                        // Read past its deadline, the event comes from a sleep already over.
+                        let left = deadline.saturating_duration_since(Instant::now());
+                        if !left.is_zero() && core.settings.restore_on_quit_or_sleep {
+                            core.asleep_since = Some(Instant::now());
+                            // Cut off when Windows stops waiting, or the loop would hang on a dead
+                            // network past the wake; a restore cut short is made after the wake.
+                            let _ = tokio::time::timeout(left, core.restore()).await;
+                        }
+                        let _ = ready.send(());
+                    }
+                    PowerEvent::Resumed => {
+                        core.asleep_since = None;
+                        core.pacer.reset();
+                        // The long poll from before the sleep failed or hangs on a dead connection.
+                        core.wake_poller.notify_one();
+                        core.follow_playback().await;
+                    }
+                },
+                Ok(()) = retry_requests.changed() => {
                     core.pacer.reset();
-                    // The long poll from before the sleep failed or hangs on a dead connection.
-                    core.wake_poller.notify_one();
                     core.follow_playback().await;
                 }
-            },
-            Ok(()) = retry_requests.changed() => {
-                core.pacer.reset();
-                core.follow_playback().await;
-            }
-            Ok(()) = pause_requests.changed() => {
-                core.paused = *pause_requests.borrow_and_update();
-                core.pacer.skip_gap();
-                core.follow_playback().await;
-            }
-            Ok(()) = settings.changed() => {
-                let pool = core.settings.emoji_pool();
-                core.settings = settings.borrow_and_update().clone();
-                // Other emoji may be accepted where the last were refused, such as a mistyped id.
-                if core.settings.emoji_pool() != pool {
-                    core.emoji_denied = false;
-                }
-                core.follow_playback().await;
-            }
-            Some((batch, applied)) = updates.recv() => {
-                let outcome = core.apply_updates(batch);
-                let _ = applied.send(outcome.saved);
-                // Unsaved, the batch comes again: thanking now would thank twice.
-                if outcome.saved && outcome.granted {
-                    core.acknowledge_grant().await;
+                Ok(()) = pause_requests.changed() => {
+                    core.paused = *pause_requests.borrow_and_update();
+                    core.pacer.skip_gap();
                     core.follow_playback().await;
                 }
+                Ok(()) = settings.changed() => {
+                    let pool = core.settings.emoji_pool();
+                    core.settings = settings.borrow_and_update().clone();
+                    // Other emoji may be accepted where the last were refused, such as a mistyped id.
+                    if core.settings.emoji_pool() != pool {
+                        core.emoji_denied = false;
+                    }
+                    core.follow_playback().await;
+                }
+                Some((batch, applied)) = updates.recv() => {
+                    let outcome = core.apply_updates(batch);
+                    let _ = applied.send(outcome.saved);
+                    // Unsaved, the batch comes again: thanking now would thank twice.
+                    if outcome.saved && outcome.granted {
+                        core.acknowledge_grant().await;
+                        core.follow_playback().await;
+                    }
+                }
+                _ = tick.tick() => core.follow_playback().await,
             }
-            _ = tick.tick() => core.follow_playback().await,
+            let next = core.snapshot();
+            publish.send_if_modified(|current| {
+                let changed = *current != next;
+                *current = next;
+                changed
+            });
         }
-        let next = core.snapshot();
-        publish.send_if_modified(|current| {
-            let changed = *current != next;
-            *current = next;
-            changed
-        });
     }
+}
+
+impl Restart {
+    /// Answers the request once the run before is over and `restored` tells how putting the
+    /// user's own profile back went; a forget then forgets, unless that may still pass.
+    fn answer(self, restored: Result<(), ProfileError>) {
+        match self {
+            Self::Reopen(reply) => {
+                if let Err(error) = restored {
+                    eprintln!("could not restore the profile: {error}");
+                }
+                let _ = reply.send(());
+            }
+            Self::Forget(reply) => {
+                let forgotten = match restored {
+                    Err(error) if profile::may_pass(&error) => Err(ForgetError::Restore(error)),
+                    _ => forget_setup(),
+                };
+                let _ = reply.send(forgotten);
+            }
+        }
+    }
+}
+
+/// Deletes the stored token, then forgets the bot and its owner in the state.
+fn forget_setup() -> Result<(), ForgetError> {
+    BotToken::delete()?;
+    let file = StateFile::in_app_data()?;
+    let mut state = file.load()?;
+    state.forget_bot();
+    file.save(&state)?;
+    Ok(())
 }
 
 /// What a batch of updates did.
@@ -591,15 +696,20 @@ impl Core {
     }
 
     async fn restore(&mut self) {
+        if let Err(error) = self.restore_now().await {
+            eprintln!("could not restore the profile: {error}");
+        }
+    }
+
+    /// Puts the user's own bio and emoji status back, if the app replaced them.
+    async fn restore_now(&mut self) -> Result<(), ProfileError> {
         if !self.saved() {
-            return;
+            return Ok(());
         }
         // Before the call, so a restore cut short leaves no stale text: once the user's bio is
         // back, the same track must be written again when it plays.
         self.written = Written::default();
-        if let Err(error) = self.apply(&Change::Restore).await {
-            eprintln!("could not restore the profile: {error}");
-        }
+        self.apply(&Change::Restore).await.map(|_| ())
     }
 
     /// When the user changed the bio or the emoji status by hand since the app last set it, and
