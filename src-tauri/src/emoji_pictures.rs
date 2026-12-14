@@ -4,6 +4,9 @@
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use tokio::sync::Semaphore;
 
 use tauri::http::header::{CONTENT_TYPE, HeaderValue};
 use tauri::http::{Response, StatusCode};
@@ -17,6 +20,13 @@ pub const SCHEME: &str = "emoji";
 
 /// The folder under the app data that keeps the pictures, one file per emoji id.
 const CACHE_DIR: &str = "emoji";
+
+/// How many pictures are fetched at once: a set seen for the first time asks for all of them,
+/// three calls each, and Telegram rate limits the bot as a whole.
+static FETCHES: Semaphore = Semaphore::const_new(4);
+
+/// Numbers the files being written, so two writes of one picture never share one.
+static PARTS: AtomicU64 = AtomicU64::new(0);
 
 /// No picture could be had.
 #[derive(Debug, thiserror::Error)]
@@ -75,10 +85,13 @@ async fn picture(
     fetched: impl Future<Output = Result<Vec<u8>, PictureError>>,
 ) -> Result<(Vec<u8>, &'static str), PictureError> {
     let kept = dir.join(id.as_str());
-    if let Ok(bytes) = std::fs::read(&kept)
-        && let Some(kind) = content_type(&bytes)
-    {
-        return Ok((bytes, kind));
+    if let Some(picture) = read_kept(&kept) {
+        return Ok(picture);
+    }
+    // Never closed. A request for the same picture that waited here finds it kept.
+    let _permit = FETCHES.acquire().await.ok();
+    if let Some(picture) = read_kept(&kept) {
+        return Ok(picture);
     }
     let bytes = fetched.await?;
     let kind = content_type(&bytes).ok_or(PictureError::NotAPicture)?;
@@ -91,12 +104,23 @@ async fn picture(
     Ok((bytes, kind))
 }
 
+fn read_kept(path: &Path) -> Option<(Vec<u8>, &'static str)> {
+    let bytes = std::fs::read(path).ok()?;
+    let kind = content_type(&bytes)?;
+    Some((bytes, kind))
+}
+
 /// Writes `bytes` to `path` whole or not at all: a window could read a half-written file.
 fn keep(dir: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let part = PathBuf::from(format!("{}.part", path.display()));
-    std::fs::write(&part, bytes)?;
-    std::fs::rename(&part, path)
+    let mut part = path.as_os_str().to_owned();
+    part.push(format!(".{}.part", PARTS.fetch_add(1, Ordering::Relaxed)));
+    let part = PathBuf::from(part);
+    let kept = std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, path));
+    if kept.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    kept
 }
 
 /// Fetches the picture of `id` with the stored token's bot.
@@ -205,6 +229,8 @@ mod tests {
         let fetched = async { Ok(WEBP.to_vec()) };
         picture(&dir, &id(), fetched).await.unwrap();
         assert_eq!(std::fs::read(dir.join(ID)).unwrap(), WEBP);
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert_eq!(left.len(), 1, "a partial file was left behind");
     }
 
     #[tokio::test]
