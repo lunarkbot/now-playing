@@ -59,9 +59,9 @@ pub fn apply(state: &mut State, update: Update) -> Option<Event> {
     Some(Event::BusinessLinkChanged(link))
 }
 
-/// Records the user the app's user confirmed as themselves as the owner.
+/// Records the user the app's user confirmed as themselves as the owner; see [`State::bind`].
 pub fn bind_owner(state: &mut State, user: &User) {
-    state.owner = Some(Owner::from(user));
+    state.bind(Owner::from(user));
 }
 
 /// The person who sent `/start` in a private chat, if this is that message.
@@ -406,6 +406,46 @@ mod tests {
             Some(Event::EmojiSent(vec![
                 CustomEmojiId::parse("5368324170671202286").unwrap()
             ]))
+        );
+    }
+
+    #[test]
+    fn another_owners_saved_bio_is_dropped_and_the_same_owners_kept() {
+        use crate::state::OriginalBio;
+
+        let copied = || {
+            let mut state = bound();
+            state.original_bio = Some(OriginalBio {
+                bio: Some("the owner's own bio".to_owned()),
+            });
+            state.written_bio = Some("🎧 Song".to_owned());
+            state.use_bot(UserId(999));
+            state
+        };
+
+        let mut same = copied();
+        bind_owner(&mut same, &user(OWNER));
+        assert!(same.original_bio.is_some(), "the same owner's copy stays");
+        assert_eq!(same.copies_of, None);
+
+        let mut other = copied();
+        bind_owner(&mut other, &user(STRANGER));
+        assert_eq!(other.original_bio, None, "another owner's copy is dropped");
+        assert_eq!(other.written_bio, None);
+
+        let mut forgotten = bound();
+        forgotten.written_bio = Some("🎧 Song".to_owned());
+        forgotten.forget_bot();
+        forgotten.use_bot(UserId(999));
+        assert_eq!(forgotten.copies_of, Some(UserId(OWNER)));
+        bind_owner(&mut forgotten, &user(STRANGER));
+        assert_eq!(forgotten.written_bio, None);
+
+        let mut nothing = bound();
+        nothing.use_bot(UserId(999));
+        assert_eq!(
+            nothing.copies_of, None,
+            "no copies, no one to keep them for"
         );
     }
 }

@@ -39,6 +39,9 @@ pub struct State {
     /// The emoji status the app last set, while known to be there: a status that differs from
     /// it, before it expires, was changed by hand.
     pub written_emoji_status: Option<EmojiStatus>,
+    /// Whose profile the saved bio and status are from, once that owner is no longer bound;
+    /// `None` while they are bound, and in a state saved before this was kept.
+    pub copies_of: Option<UserId>,
 }
 
 impl State {
@@ -57,6 +60,7 @@ impl State {
             || self.emoji_status_granted;
         *self = Self {
             bot: Some(bot),
+            copies_of: self.copies_owner(),
             original_bio: self.original_bio.take(),
             original_emoji_status: self.original_emoji_status.take(),
             written_bio: self.written_bio.take(),
@@ -64,6 +68,29 @@ impl State {
             ..Self::default()
         };
         dropped
+    }
+
+    /// Binds `owner`. Saved copies of another user's bio and status are dropped: put back
+    /// into this owner's profile, they would write over theirs.
+    pub fn bind(&mut self, owner: Owner) {
+        if self.copies_of.is_some_and(|of| of != owner.id) {
+            self.original_bio = None;
+            self.original_emoji_status = None;
+            self.written_bio = None;
+            self.written_emoji_status = None;
+        }
+        self.copies_of = None;
+        self.owner = Some(owner);
+    }
+
+    /// The owner the saved copies are from, if any are saved.
+    fn copies_owner(&self) -> Option<UserId> {
+        let saved = self.original_bio.is_some()
+            || self.original_emoji_status.is_some()
+            || self.written_bio.is_some()
+            || self.written_emoji_status.is_some();
+        let owner = self.owner.as_ref().map(|owner| owner.id);
+        owner.or(self.copies_of).filter(|_| saved)
     }
 }
 
@@ -73,6 +100,7 @@ impl State {
     /// back.
     pub fn forget_bot(&mut self) {
         *self = Self {
+            copies_of: self.copies_owner(),
             original_bio: self.original_bio.take(),
             original_emoji_status: self.original_emoji_status.take(),
             written_bio: self.written_bio.take(),
@@ -308,6 +336,7 @@ mod tests {
                 custom_emoji_id: CustomEmojiId::parse("456").unwrap(),
                 expires_at: Some(1_700_000_600),
             }),
+            copies_of: None,
         }
     }
 
@@ -327,6 +356,7 @@ mod tests {
         assert_eq!(state.original_emoji_status, kept.original_emoji_status);
         assert_eq!(state.written_bio, kept.written_bio);
         assert_eq!(state.written_emoji_status, kept.written_emoji_status);
+        assert_eq!(state.copies_of, Some(UserId(42)), "whose copies they are");
     }
 
     #[test]
@@ -341,6 +371,7 @@ mod tests {
                 original_emoji_status: kept.original_emoji_status,
                 written_bio: kept.written_bio,
                 written_emoji_status: kept.written_emoji_status,
+                copies_of: Some(UserId(42)),
                 ..State::default()
             }
         );
