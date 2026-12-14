@@ -296,6 +296,28 @@ pub struct File {
     pub file_path: Option<String>,
 }
 
+/// A sticker set: a pack of stickers or of custom emoji.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct StickerSet {
+    /// The pack's name as its owner titled it.
+    pub title: String,
+    /// What the pack holds.
+    pub sticker_type: StickerType,
+    /// The pack's stickers, in its order.
+    pub stickers: Vec<Sticker>,
+}
+
+/// What a sticker set holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StickerType {
+    /// Custom emoji.
+    CustomEmoji,
+    /// Stickers, masks, or a kind added later.
+    #[serde(other)]
+    Other,
+}
+
 /// The id of a custom emoji: a positive 64-bit number, written in decimal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]

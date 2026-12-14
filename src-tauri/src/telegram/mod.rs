@@ -9,5 +9,6 @@ pub use client::{Bot, TelegramError};
 pub use types::{
     BusinessBotRights, BusinessConnection, Chat, ChatFullInfo, ChatKind, CustomEmojiId,
     EmojiStatus, File, InvalidCustomEmojiId, KeyboardButton, Message, MessageEntity, PhotoSize,
-    ReplyKeyboard, ReplyMarkup, Sticker, Update, User, UserId, WebAppData, WebAppInfo,
+    ReplyKeyboard, ReplyMarkup, Sticker, StickerSet, StickerType, Update, User, UserId, WebAppData,
+    WebAppInfo,
 };

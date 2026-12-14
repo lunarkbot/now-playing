@@ -26,8 +26,8 @@ export const ALLOWED_HOSTS: ReadonlyMap<string, AllowedHost> = new Map([
     [
         't.me',
         {
-            reason: "The bot's page, opened in the user's browser so they can message it; the app itself never fetches it",
-            files: ['src-tauri/src/setup.rs'],
+            reason: "The bot's page, opened in the user's browser so they can message it; and emoji pack links the user pastes, read only for the pack's name. The app itself never fetches it",
+            files: ['src-tauri/src/setup.rs', 'src-tauri/src/emoji_packs.rs'],
         },
     ],
     [

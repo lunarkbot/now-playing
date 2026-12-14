@@ -7,6 +7,7 @@ pub mod apps;
 #[cfg(windows)]
 pub mod commands;
 pub mod emoji_access;
+pub mod emoji_packs;
 #[cfg(windows)]
 pub mod emoji_pictures;
 #[cfg(windows)]
@@ -60,6 +61,8 @@ pub fn run() {
             commands::flyout::retry,
             commands::flyout::set_broadcasting_paused,
             commands::settings::add_emoji,
+            commands::settings::add_emoji_list,
+            commands::settings::find_emoji_pack,
             commands::settings::get_settings,
             commands::settings::open_settings,
             commands::settings::remove_emoji,

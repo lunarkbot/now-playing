@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::types::{
     BusinessConnection, ChatFullInfo, CustomEmojiId, EmojiStatus, File, ReplyMarkup, Sticker,
-    Update, User, UserId,
+    StickerSet, Update, User, UserId,
 };
 use crate::token::BotToken;
 
@@ -240,6 +240,21 @@ impl Bot {
             custom_emoji_ids: ids,
         };
         self.call("getCustomEmojiStickers", &params, REQUEST_TIMEOUT)
+            .await
+    }
+
+    /// The sticker set called `name`, as in its `t.me/addemoji/<name>` link.
+    ///
+    /// # Errors
+    ///
+    /// A [`TelegramError`] if the call fails; a 400 [`TelegramError::Api`] when no set goes by
+    /// that name.
+    pub async fn get_sticker_set(&self, name: &str) -> Result<StickerSet, TelegramError> {
+        #[derive(Serialize)]
+        struct Params<'a> {
+            name: &'a str,
+        }
+        self.call("getStickerSet", &Params { name }, REQUEST_TIMEOUT)
             .await
     }
 
