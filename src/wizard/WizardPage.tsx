@@ -13,6 +13,7 @@ export function WizardPage({
     lead,
     canContinue,
     onContinue,
+    continueLabel = 'Continue',
     onBack,
     children,
 }: {
@@ -23,6 +24,8 @@ export function WizardPage({
     /** "Continue" stays disabled until the step's check passes. */
     canContinue: boolean;
     onContinue: () => void;
+    /** The forward button's text; the last step names what finishing does. */
+    continueLabel?: string;
     /** Absent on the first step, which has no "Back". */
     onBack?: (() => void) | undefined;
     children: ReactNode;
@@ -85,7 +88,7 @@ export function WizardPage({
                     disabled={!canContinue}
                     onClick={onContinue}
                 >
-                    Continue
+                    {continueLabel}
                 </Button>
             </footer>
         </div>

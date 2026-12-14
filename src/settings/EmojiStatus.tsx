@@ -2,6 +2,7 @@ import { Info, Plus, Smile, Trash2 } from 'lucide-react';
 import { useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button.tsx';
+import { sentence } from '@/lib/sentence.ts';
 import { SegmentedControl } from '@/components/ui/segmented-control.tsx';
 import { Switch } from '@/components/ui/switch.tsx';
 
@@ -228,10 +229,4 @@ function AddEmoji() {
             </Button>
         </div>
     );
-}
-
-/** `text` as a sentence: capitalized and closed with a period. */
-function sentence(text: string): string {
-    const capitalized = text.charAt(0).toUpperCase() + text.slice(1);
-    return capitalized.endsWith('.') ? capitalized : `${capitalized}.`;
 }

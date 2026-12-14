@@ -4,6 +4,8 @@ import { useState } from 'react';
 import type { BotProfile } from './bot.ts';
 import { BotStep } from './BotStep.tsx';
 import { BusinessStep } from './BusinessStep.tsx';
+import { EmojiSetStep } from './EmojiSetStep.tsx';
+import { EmojiStep } from './EmojiStep.tsx';
 import { OwnerStep } from './OwnerStep.tsx';
 
 function close() {
@@ -13,10 +15,10 @@ function close() {
 }
 
 /** The steps after Bot, which work with the bot found there. */
-type Later = 'owner' | 'business';
+type Later = 'owner' | 'business' | 'emoji' | 'emojiSet';
 
-/** The setup wizard. The steps after Business arrive with their checks; until then,
- * finishing the Business step closes the wizard. */
+/** The setup wizard. Finishing it, or skipping the emoji status, closes it: the engine
+ * already runs once the owner is bound. */
 export function Wizard() {
     const [bot, setBot] = useState<BotProfile | null>(null);
     const [step, setStep] = useState<Later>('owner');
@@ -50,6 +52,29 @@ export function Wizard() {
                     bot={bot}
                     onBack={() => {
                         setStep('owner');
+                    }}
+                    onDone={() => {
+                        setStep('emoji');
+                    }}
+                />
+            );
+        case 'emoji':
+            return (
+                <EmojiStep
+                    onBack={() => {
+                        setStep('business');
+                    }}
+                    onDone={() => {
+                        setStep('emojiSet');
+                    }}
+                    onSkip={close}
+                />
+            );
+        case 'emojiSet':
+            return (
+                <EmojiSetStep
+                    onBack={() => {
+                        setStep('emoji');
                     }}
                     onDone={close}
                 />
