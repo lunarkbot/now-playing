@@ -32,7 +32,7 @@ export function WizardPage({
 }) {
     return (
         <div className="flex h-screen flex-col">
-            <main className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto border-t border-border bg-layer px-10 pt-6">
+            <main className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto border-t border-border bg-layer px-10 pt-6 pb-6">
                 <ol className="flex gap-1.5" aria-label="Setup steps">
                     {STEPS.map((label, index) => (
                         <li
