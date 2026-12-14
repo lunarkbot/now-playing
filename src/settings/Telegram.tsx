@@ -90,6 +90,17 @@ export function Telegram() {
         };
     }, [attempt]);
 
+    // The wizard, opened from here, changes the bot and the owner in a window of its own.
+    useEffect(() => {
+        const refresh = () => {
+            setAttempt((count) => count + 1);
+        };
+        window.addEventListener('focus', refresh);
+        return () => {
+            window.removeEventListener('focus', refresh);
+        };
+    }, []);
+
     const checking = found?.attempt !== attempt;
     const stored = found !== null && found.bot !== null;
     // A grant heard before the token was forgotten belongs to that bot.
