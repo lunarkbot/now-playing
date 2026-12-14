@@ -235,6 +235,46 @@ impl ChatFullInfo {
     }
 }
 
+/// A sticker, as `getCustomEmojiStickers` gives one.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Sticker {
+    /// The sticker's own file: WebP, or TGS when animated, or WebM when a video.
+    pub file_id: String,
+    pub is_animated: bool,
+    pub is_video: bool,
+    /// A still picture of it, which an animated or a video sticker may have.
+    pub thumbnail: Option<PhotoSize>,
+    /// The custom emoji it is.
+    pub custom_emoji_id: Option<CustomEmojiId>,
+}
+
+impl Sticker {
+    /// The file to show it with as a still picture: its own when static, else its thumbnail.
+    #[must_use]
+    pub fn picture(&self) -> Option<&str> {
+        if self.is_animated || self.is_video {
+            self.thumbnail
+                .as_ref()
+                .map(|thumbnail| thumbnail.file_id.as_str())
+        } else {
+            Some(&self.file_id)
+        }
+    }
+}
+
+/// One size of a picture.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PhotoSize {
+    pub file_id: String,
+}
+
+/// A file ready to download, as `getFile` gives it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct File {
+    /// Where it downloads from; absent when Telegram cannot serve it.
+    pub file_path: Option<String>,
+}
+
 /// The id of a custom emoji: a positive 64-bit number, written in decimal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]

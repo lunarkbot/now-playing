@@ -38,7 +38,7 @@ impl Problem {
             // captive portal: Telegram itself is out of reach.
             TelegramError::Transport(_) | TelegramError::Malformed(_) => Self::Offline,
             TelegramError::Api { code, .. } if *code == UNAUTHORIZED => Self::TokenRejected,
-            TelegramError::Api { .. } => Self::Refused,
+            TelegramError::Api { .. } | TelegramError::TooLarge => Self::Refused,
         }
     }
 
