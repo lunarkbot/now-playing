@@ -13,6 +13,7 @@ import {
 import {
     confirmOwner,
     openBot,
+    type OwnerStatus,
     type Person,
     rejectOwner,
     useOwnerStatus,
@@ -30,10 +31,20 @@ export function OwnerStep({
     onDone: () => void;
 }) {
     const status = useOwnerStatus();
-    // A failure of the user's own action; the status carries the reads' own.
-    const [failure, setFailure] = useState<TokenCheckError | null>(null);
+    // A failure of the user's own action, shown while the status it was made on stands: a
+    // newer status, such as a new candidate or the owner bound, outdates it.
+    const [failure, setFailure] = useState<{
+        error: TokenCheckError;
+        on: OwnerStatus | undefined;
+    } | null>(null);
     const [binding, setBinding] = useState(false);
-    const problem = failure ?? status?.problem ?? null;
+    const problem =
+        failure !== null && failure.on === status
+            ? failure.error
+            : (status?.problem ?? null);
+    const fail = (error: TokenCheckError | null) => {
+        setFailure(error === null ? null : { error, on: status });
+    };
     const owner = status?.owner ?? null;
     const candidate = status?.candidate ?? null;
 
@@ -44,14 +55,15 @@ export function OwnerStep({
             lead="The bot only listens to its owner. Anyone else who writes to it is ignored."
             canContinue={owner !== null}
             onContinue={onDone}
-            onBack={onBack}
+            // Once bound, the bot is set: another one needs the engine started over.
+            onBack={owner === null ? onBack : undefined}
         >
             <div className="flex flex-col gap-4">
                 <div className="flex items-center gap-3">
                     <Button
                         size="lg"
                         onClick={() => {
-                            void openBot().then(setFailure);
+                            void openBot().then(fail);
                         }}
                     >
                         <ExternalLink />
@@ -79,7 +91,7 @@ export function OwnerStep({
                                     void confirmOwner(candidate.id).then(
                                         (error) => {
                                             setBinding(false);
-                                            setFailure(error);
+                                            fail(error);
                                         },
                                     );
                                 }}

@@ -68,7 +68,20 @@ export function parseOwnerStatus(value: unknown): OwnerStatus | Error {
     return { owner, candidate, problem };
 }
 
-const watchOwner = () => invoke('watch_owner');
+// A failure to start the wait is shown as the status's problem: left out, the step would
+// wait for a `/start` nothing reads.
+async function watchOwner(): Promise<unknown> {
+    try {
+        return await invoke('watch_owner');
+    } catch (error: unknown) {
+        const failed: OwnerStatus = {
+            owner: null,
+            candidate: null,
+            problem: parseTokenCheckError(error),
+        };
+        return failed;
+    }
+}
 
 /** The Owner step's status, kept current; starts the wait for `/start` while no owner is bound. */
 export function useOwnerStatus(): OwnerStatus | undefined {

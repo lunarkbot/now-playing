@@ -24,7 +24,7 @@ export function WizardPage({
     canContinue: boolean;
     onContinue: () => void;
     /** Absent on the first step, which has no "Back". */
-    onBack?: () => void;
+    onBack?: (() => void) | undefined;
     children: ReactNode;
 }) {
     return (
