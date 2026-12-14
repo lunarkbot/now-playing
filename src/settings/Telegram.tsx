@@ -41,6 +41,8 @@ export function Telegram() {
     const { granted } = useEmojiGrant();
     const [busy, setBusy] = useState(false);
     const [failure, setFailure] = useState<string | null>(null);
+    // "Forget token" asks once more: undoing it means the whole setup again.
+    const [confirming, setConfirming] = useState(false);
 
     useEffect(() => {
         let current = true;
@@ -66,6 +68,7 @@ export function Telegram() {
         setFailure(null);
         void forgetToken().then((error) => {
             setBusy(false);
+            setConfirming(false);
             if (error === null) {
                 setAttempt((count) => count + 1);
             } else {
@@ -104,13 +107,34 @@ export function Telegram() {
                     description={
                         found !== null && !stored
                             ? 'None stored. Set up the app to add one.'
-                            : 'Stored in Windows Credential Manager, not in a file.'
+                            : confirming
+                              ? 'Forget the token and your owner binding? Your bio and emoji status are put back first; using the app again means setting it up again.'
+                              : 'Stored in Windows Credential Manager, not in a file.'
                     }
                 >
                     {found !== null && !stored ? (
                         <Button variant="primary" onClick={openSetup}>
                             Set up
                         </Button>
+                    ) : confirming ? (
+                        <div className="flex gap-2">
+                            <Button
+                                disabled={busy}
+                                onClick={() => {
+                                    setConfirming(false);
+                                }}
+                            >
+                                Cancel
+                            </Button>
+                            <Button
+                                variant="danger"
+                                disabled={busy}
+                                onClick={forget}
+                            >
+                                <Trash2 />
+                                Forget
+                            </Button>
+                        </div>
                     ) : (
                         <div className="flex gap-2">
                             <Button disabled={busy} onClick={openSetup}>
@@ -119,7 +143,9 @@ export function Telegram() {
                             <Button
                                 variant="danger"
                                 disabled={busy || found === null}
-                                onClick={forget}
+                                onClick={() => {
+                                    setConfirming(true);
+                                }}
                             >
                                 <Trash2 />
                                 Forget token
