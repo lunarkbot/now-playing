@@ -352,18 +352,14 @@ async fn run(
                     core.follow_playback().await;
                 }
                 Some((batch, applied)) = updates.recv() => {
-                    let outcome = core.apply_updates(batch);
-                    // Kept before the batch is confirmed, or a failure would lose the emoji; the
-                    // batch that comes again adds nothing twice.
-                    let added = add_sent_emoji(&store, &outcome.sent);
-                    let saved = outcome.saved && added.is_ok();
-                    let _ = applied.send(saved);
+                    let outcome = core.apply_updates(batch, &store);
+                    let _ = applied.send(outcome.saved);
                     // Unsaved, the batch comes again: thanking now would thank twice.
-                    if saved && outcome.granted {
+                    if outcome.saved && outcome.granted {
                         core.acknowledge_grant().await;
                         core.follow_playback().await;
                     }
-                    if saved && let Ok(Some(added)) = added {
+                    if outcome.saved && let Some(added) = outcome.added {
                         core.answer_sent_emoji(added).await;
                     }
                 }
@@ -441,8 +437,51 @@ struct Applied {
     saved: bool,
     /// The owner granted emoji status access in it.
     granted: bool,
-    /// The custom emoji the owner sent the bot in it, each once.
-    sent: Vec<CustomEmojiId>,
+    /// How many of the custom emoji the owner sent the bot in it joined the set; `None` when
+    /// none were sent.
+    added: Option<usize>,
+}
+
+/// A batch of updates applied to a copy of the state.
+struct Batched {
+    state: State,
+    link_changed: bool,
+    granted: bool,
+    added: Option<usize>,
+}
+
+/// Applies `batch` to a copy of `state`, keeping the custom emoji the owner sent with
+/// `keep_emoji` first: if they cannot be kept, nothing of the batch is taken, so its offset is
+/// not saved, and it comes again.
+fn apply_batch<E>(
+    state: &State,
+    batch: Vec<Update>,
+    keep_emoji: impl FnOnce(&[CustomEmojiId]) -> Result<Option<usize>, E>,
+) -> Result<Batched, E> {
+    let mut next = state.clone();
+    let mut link_changed = false;
+    let mut granted = false;
+    let mut sent: Vec<CustomEmojiId> = Vec::new();
+    for update in batch {
+        match updates::apply(&mut next, update) {
+            Some(Event::BusinessLinkChanged(_)) => link_changed = true,
+            Some(Event::EmojiStatusAccessGranted) => granted = true,
+            Some(Event::EmojiSent(ids)) => {
+                for id in ids {
+                    if !sent.contains(&id) {
+                        sent.push(id);
+                    }
+                }
+            }
+            Some(Event::OwnerCandidate(_)) | None => {}
+        }
+    }
+    Ok(Batched {
+        added: keep_emoji(&sent)?,
+        state: next,
+        link_changed,
+        granted,
+    })
 }
 
 /// What the engine works with.
@@ -697,24 +736,21 @@ impl Core {
     }
 
     /// Applies a batch of updates and saves the state.
-    fn apply_updates(&mut self, batch: Vec<Update>) -> Applied {
-        let mut link_changed = false;
-        let mut granted = false;
-        let mut sent: Vec<CustomEmojiId> = Vec::new();
-        for update in batch {
-            match updates::apply(&mut self.state, update) {
-                Some(Event::BusinessLinkChanged(_)) => link_changed = true,
-                Some(Event::EmojiStatusAccessGranted) => granted = true,
-                Some(Event::EmojiSent(ids)) => {
-                    for id in ids {
-                        if !sent.contains(&id) {
-                            sent.push(id);
-                        }
-                    }
-                }
-                Some(Event::OwnerCandidate(_)) | None => {}
-            }
-        }
+    fn apply_updates(&mut self, batch: Vec<Update>, store: &SettingsStore) -> Applied {
+        let Ok(Batched {
+            state,
+            link_changed,
+            granted,
+            added,
+        }) = apply_batch(&self.state, batch, |sent| add_sent_emoji(store, sent))
+        else {
+            return Applied {
+                saved: false,
+                granted: false,
+                added: None,
+            };
+        };
+        self.state = state;
         let saved = self.file.save(&self.state);
         if let Err(error) = &saved {
             eprintln!("{error}");
@@ -729,7 +765,7 @@ impl Core {
         Applied {
             saved: saved.is_ok(),
             granted,
-            sent,
+            added,
         }
     }
 
@@ -960,6 +996,10 @@ async fn poll_updates(
 
 //region Unit Tests
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "tests fail loudly on a bad fixture"
+)]
 mod tests {
     use super::*;
 
@@ -988,6 +1028,52 @@ mod tests {
         assert_eq!(sent_emoji_reply(0), "Already in your set.");
         assert_eq!(sent_emoji_reply(1), "Added 1 emoji to your set.");
         assert_eq!(sent_emoji_reply(3), "Added 3 emoji to your set.");
+    }
+
+    #[test]
+    fn a_batch_whose_emoji_cannot_be_kept_is_not_taken() {
+        use crate::telegram::{Chat, ChatKind, Message, MessageEntity, User, UserId};
+
+        let owner = User {
+            id: UserId(42),
+            is_bot: false,
+            first_name: "A".to_owned(),
+            last_name: None,
+            username: None,
+        };
+        let mut state = State::default();
+        updates::bind_owner(&mut state, &owner);
+        let batch = || {
+            vec![Update {
+                update_id: 7,
+                message: Some(Message {
+                    from: Some(owner.clone()),
+                    chat: Chat {
+                        kind: ChatKind::Private,
+                    },
+                    text: Some("🎵".to_owned()),
+                    web_app_data: None,
+                    entities: vec![MessageEntity {
+                        custom_emoji_id: Some("111".to_owned()),
+                    }],
+                }),
+                business_connection: None,
+            }]
+        };
+
+        let failed = apply_batch(&state, batch(), |_| Err(()));
+        assert!(failed.is_err());
+
+        let mut kept = Vec::new();
+        let applied = apply_batch(&state, batch(), |sent| {
+            kept.extend_from_slice(sent);
+            Ok::<_, ()>(Some(sent.len()))
+        })
+        .unwrap();
+        assert_eq!(kept, [CustomEmojiId::parse("111").unwrap()]);
+        assert_eq!(applied.added, Some(1));
+        assert_eq!(applied.state.update_offset, Some(8));
+        assert_eq!(state.update_offset, None, "the state itself is left alone");
     }
 }
 //endregion
