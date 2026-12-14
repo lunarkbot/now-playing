@@ -8,6 +8,7 @@ use tauri::async_runtime::{self, JoinHandle};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 
 use crate::app_windows;
+use crate::emoji_access;
 use crate::engine::Engine;
 use crate::listening::retry_delay;
 use crate::setup::{self, BotProfile, BusinessCheck, OwnerSearch, OwnerStatus, TokenCheckError};
@@ -326,8 +327,12 @@ pub async fn confirm_owner(
 /// be started.
 #[tauri::command]
 pub async fn open_bot() -> Result<(), TokenCheckError> {
-    let token = stored_token()?;
-    let profile = setup::profile(&Bot::new(&token)?).await?;
+    open_chat(&Bot::new(&stored_token()?)?).await
+}
+
+/// Opens the chat with `bot` in Telegram, through the user's browser.
+async fn open_chat(bot: &Bot) -> Result<(), TokenCheckError> {
+    let profile = setup::profile(bot).await?;
     let link = profile
         .username
         .as_deref()
@@ -348,6 +353,35 @@ pub async fn open_bot() -> Result<(), TokenCheckError> {
             Err(TokenCheckError::Internal)
         }
     }
+}
+
+/// Sends the owner the button that opens the Mini App, then opens the chat with the bot.
+///
+/// # Errors
+///
+/// A [`TokenCheckError`] if no token or owner is stored, Telegram does not take the message,
+/// or the browser cannot be started.
+#[tauri::command]
+pub async fn request_emoji_access() -> Result<(), TokenCheckError> {
+    let token = stored_token()?;
+    let state = StateFile::in_app_data()?.load()?;
+    let owner = state
+        .owner
+        .filter(|_| state.bot == Some(token.bot()))
+        .ok_or(TokenCheckError::Internal)?;
+    let bot = Bot::new(&token)?;
+    emoji_access::request(&bot, owner.id).await?;
+    open_chat(&bot).await
+}
+
+/// Whether the owner allowed the bot to set their emoji status, as the engine last heard.
+///
+/// # Errors
+///
+/// [`TokenCheckError::Internal`] if the state cannot be read.
+#[tauri::command]
+pub fn emoji_access_granted() -> Result<bool, TokenCheckError> {
+    Ok(StateFile::in_app_data()?.load()?.emoji_status_granted)
 }
 
 /// What the Business step shows: the owner's connection as Telegram has it now.
