@@ -11,6 +11,13 @@ import { WizardPage } from './WizardPage.tsx';
 /** How often the step asks whether the engine has heard the owner's grant. */
 const GRANT_POLL_MS = 2_000;
 
+/** What a failed "Open Mini App" says: it is sent once, never again on its own. */
+const REQUEST_FAILURES: Record<TokenCheckError, string> = {
+    ...FAILURES,
+    refused:
+        "Telegram didn't take the bot's message. Check that you haven't blocked the bot, then try again.",
+};
+
 /** Step 4: emoji status access, seen by the app on its own once the owner allows it. */
 export function EmojiStep({
     onBack,
@@ -22,7 +29,7 @@ export function EmojiStep({
     /** Finishes setup without the emoji status: the bio alone. */
     onSkip: () => void;
 }) {
-    const granted = useGrant();
+    const { granted, problem } = useGrant();
     const [sending, setSending] = useState(false);
     const [failure, setFailure] = useState<TokenCheckError | null>(null);
 
@@ -70,9 +77,13 @@ export function EmojiStep({
                         </Pill>
                     </StepRow>
                 </div>
-                {failure !== null && (
+                {granted !== true && (failure !== null || problem !== null) && (
                     <div>
-                        <Pill tone="error">{FAILURES[failure]}</Pill>
+                        <Pill tone="error">
+                            {failure !== null
+                                ? REQUEST_FAILURES[failure]
+                                : problem !== null && FAILURES[problem]}
+                        </Pill>
                     </div>
                 )}
                 <div>
@@ -89,9 +100,13 @@ export function EmojiStep({
     );
 }
 
-/** Whether the grant is known, asked again every few seconds; `null` until first answered. */
-function useGrant(): boolean | null {
+/** The grant as last known (`null` until first answered), and why it cannot be heard. */
+function useGrant(): {
+    granted: boolean | null;
+    problem: TokenCheckError | null;
+} {
     const [granted, setGranted] = useState<boolean | null>(null);
+    const [problem, setProblem] = useState<TokenCheckError | null>(null);
     useEffect(() => {
         let live = true;
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -100,9 +115,11 @@ function useGrant(): boolean | null {
                 if (!live) {
                     return;
                 }
-                // A failed read keeps the last answer: the next one may pass.
                 if (typeof answer === 'boolean') {
                     setGranted(answer);
+                    setProblem(null);
+                } else {
+                    setProblem(answer);
                 }
                 timer = setTimeout(ask, GRANT_POLL_MS);
             });
@@ -113,7 +130,7 @@ function useGrant(): boolean | null {
             clearTimeout(timer);
         };
     }, []);
-    return granted;
+    return { granted, problem };
 }
 
 function StepRow({

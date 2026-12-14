@@ -4,15 +4,32 @@ import { useRef, useState } from 'react';
 import { Button } from '@/components/ui/button.tsx';
 import { Switch } from '@/components/ui/switch.tsx';
 import { sentence } from '@/lib/sentence.ts';
+import type { Settings } from '@/settings/settings.ts';
 import {
     addEmoji,
     setEmojiPicked,
+    setFixedEmoji,
     useSettings,
 } from '@/settings/useSettings.ts';
 
 import { WizardPage } from './WizardPage.tsx';
 
-/** Step 5: the emoji set the random modes pick from, as plain ids until tiles exist. */
+/** How the step introduces the set: the mode in force, which a wizard opened again may not
+ * have at its default. */
+function lead(settings: Settings | undefined): string {
+    const mode = 'You can change the mode in Settings.';
+    switch (settings?.emojiMode) {
+        case 'fixed':
+            return `The one you choose is set every time music plays. ${mode}`;
+        case 'everyN':
+            return `Every ${String(settings.emojiInterval)} minutes while music plays, one of them is picked at random. ${mode}`;
+        case 'eachSession':
+        case undefined:
+            return `Each session, one of them is picked at random when music starts. ${mode}`;
+    }
+}
+
+/** Step 5: the emoji set, as plain ids until tiles exist; in the fixed mode, the one emoji. */
 export function EmojiSetStep({
     onBack,
     onDone,
@@ -22,13 +39,18 @@ export function EmojiSetStep({
 }) {
     const settings = useSettings();
     const set = settings?.emojiSet ?? [];
-    const picked = set.filter((emoji) => emoji.picked).length;
+    const fixed = settings?.emojiMode === 'fixed';
+    const chosen = (id: string, picked: boolean) =>
+        fixed ? settings.fixedEmoji === id : picked;
+    const selected = set.filter((emoji) =>
+        chosen(emoji.id, emoji.picked),
+    ).length;
 
     return (
         <WizardPage
             step={4}
             title="Choose your emoji"
-            lead="Each session, one of them is picked at random when music starts. You can change the mode in Settings."
+            lead={lead(settings)}
             canContinue={settings !== undefined}
             onContinue={onDone}
             continueLabel="Start broadcasting"
@@ -54,17 +76,25 @@ export function EmojiSetStep({
                                         {emoji.id}
                                     </span>
                                     <Switch
-                                        label={`Pick emoji ${emoji.id}`}
-                                        checked={emoji.picked}
+                                        label={
+                                            fixed
+                                                ? `Use emoji ${emoji.id}`
+                                                : `Pick emoji ${emoji.id}`
+                                        }
+                                        checked={chosen(emoji.id, emoji.picked)}
                                         onCheckedChange={(on) => {
-                                            setEmojiPicked(emoji.id, on);
+                                            if (fixed) {
+                                                setFixedEmoji(emoji.id, on);
+                                            } else {
+                                                setEmojiPicked(emoji.id, on);
+                                            }
                                         }}
                                     />
                                 </div>
                             ))}
                         </div>
                         <span className="text-xs text-muted-foreground tabular-nums">
-                            {picked} selected
+                            {selected} selected
                         </span>
                     </>
                 )}
