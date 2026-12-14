@@ -1,13 +1,14 @@
-//! Incoming updates: binding the owner, following the owner's Business connection, and
-//! hearing the owner's emoji status grant.
+//! Incoming updates: binding the owner, following the owner's Business connection, hearing
+//! the owner's emoji status grant, and taking the custom emoji the owner sends the bot.
 //!
 //! The bot works for one user. Until the user confirms who that is, the only update that
 //! means anything is `/start` in a private chat; afterwards, only the owner's own Business
-//! connection and the owner's answer from the Mini App do. Everything else is skipped.
+//! connection, the owner's answer from the Mini App and the custom emoji in the owner's
+//! messages to the bot do. Everything else is skipped, and of a message nothing else is kept.
 
 use crate::emoji_access;
 use crate::state::{BusinessLink, Owner, State};
-use crate::telegram::{BusinessConnection, ChatKind, Message, Update, User, UserId};
+use crate::telegram::{BusinessConnection, ChatKind, CustomEmojiId, Message, Update, User, UserId};
 
 /// What an update asks of the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +22,8 @@ pub enum Event {
     /// The owner allowed the bot to set their emoji status, in the Mini App. The grant is
     /// already in the state.
     EmojiStatusAccessGranted,
+    /// The owner sent the bot these custom emoji, each once, in the order they came.
+    EmojiSent(Vec<CustomEmojiId>),
 }
 
 /// Applies one update: moves the offset past it and records the owner's Business
@@ -36,11 +39,15 @@ pub fn apply(state: &mut State, update: Update) -> Option<Event> {
     };
 
     if let Some(message) = update.message {
-        if !grants_emoji_status_access(&message, owner.id) {
+        if !from_owner(&message, owner.id) {
             return None;
         }
-        state.emoji_status_granted = true;
-        return Some(Event::EmojiStatusAccessGranted);
+        if grants_emoji_status_access(&message) {
+            state.emoji_status_granted = true;
+            return Some(Event::EmojiStatusAccessGranted);
+        }
+        let sent = sent_emoji(&message);
+        return (!sent.is_empty()).then_some(Event::EmojiSent(sent));
     }
 
     let connection = update.business_connection?;
@@ -66,14 +73,33 @@ fn start_sender(message: Message) -> Option<User> {
     (is_start && message.chat.kind == ChatKind::Private && !user.is_bot).then_some(user)
 }
 
-/// Whether this is the Mini App's grant, sent by the owner in the private chat with the bot.
-fn grants_emoji_status_access(message: &Message, owner: UserId) -> bool {
+/// Whether the owner sent this in the private chat with the bot.
+fn from_owner(message: &Message, owner: UserId) -> bool {
     message.chat.kind == ChatKind::Private
         && message.from.as_ref().is_some_and(|user| user.id == owner)
-        && message
-            .web_app_data
-            .as_ref()
-            .is_some_and(|answer| answer.data == emoji_access::GRANTED)
+}
+
+/// Whether this is the Mini App's grant.
+fn grants_emoji_status_access(message: &Message) -> bool {
+    message
+        .web_app_data
+        .as_ref()
+        .is_some_and(|answer| answer.data == emoji_access::GRANTED)
+}
+
+/// The custom emoji in the text, each once; an id that is no custom emoji id is skipped.
+fn sent_emoji(message: &Message) -> Vec<CustomEmojiId> {
+    let mut sent: Vec<CustomEmojiId> = Vec::new();
+    let ids = message.entities.iter().filter_map(|entity| {
+        let id = entity.custom_emoji_id.as_deref()?;
+        CustomEmojiId::parse(id).ok()
+    });
+    for id in ids {
+        if !sent.contains(&id) {
+            sent.push(id);
+        }
+    }
+    sent
 }
 
 /// The link the app keeps of a Business connection.
@@ -88,9 +114,13 @@ pub fn business_link(connection: BusinessConnection) -> BusinessLink {
 
 //region Unit Tests
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "tests fail loudly on a bad fixture"
+)]
 mod tests {
     use super::*;
-    use crate::telegram::{BusinessBotRights, Chat, WebAppData};
+    use crate::telegram::{BusinessBotRights, Chat, MessageEntity, WebAppData};
 
     const OWNER: i64 = 42;
     const STRANGER: i64 = 7;
@@ -113,6 +143,7 @@ mod tests {
                 chat: Chat { kind },
                 text: Some(text.to_owned()),
                 web_app_data: None,
+                entities: Vec::new(),
             }),
             business_connection: None,
         }
@@ -120,6 +151,20 @@ mod tests {
 
     fn start(update_id: i64, from: i64) -> Update {
         message(update_id, user(from), ChatKind::Private, "/start")
+    }
+
+    /// A message with a custom emoji entity for each of `ids`, written as Telegram might.
+    fn emoji(update_id: i64, from: i64, kind: ChatKind, ids: &[&str]) -> Update {
+        let mut update = message(update_id, user(from), kind, "🎵");
+        if let Some(message) = &mut update.message {
+            message.entities = ids
+                .iter()
+                .map(|id| MessageEntity {
+                    custom_emoji_id: Some((*id).to_owned()),
+                })
+                .collect();
+        }
+        update
     }
 
     fn mini_app_answer(update_id: i64, from: i64, kind: ChatKind, data: &str) -> Update {
@@ -132,6 +177,7 @@ mod tests {
                 web_app_data: Some(WebAppData {
                     data: data.to_owned(),
                 }),
+                entities: Vec::new(),
             }),
             business_connection: None,
         }
@@ -306,6 +352,61 @@ mod tests {
         let update = mini_app_answer(1, OWNER, ChatKind::Private, emoji_access::GRANTED);
         assert_eq!(apply(&mut state, update), None);
         assert!(!state.emoji_status_granted);
+    }
+
+    #[test]
+    fn owners_custom_emoji_are_taken_once_each_in_order() {
+        let mut state = bound();
+        let update = emoji(
+            3,
+            OWNER,
+            ChatKind::Private,
+            &["222", "0111", "222", "x", "111"],
+        );
+        let taken = |ids: &[&str]| {
+            ids.iter()
+                .map(|id| CustomEmojiId::parse(id).unwrap())
+                .collect()
+        };
+        assert_eq!(
+            apply(&mut state, update),
+            Some(Event::EmojiSent(taken(&["222", "111"])))
+        );
+        assert_eq!(state.update_offset, Some(4));
+    }
+
+    #[test]
+    fn other_emoji_are_not_taken() {
+        let mut unbound = State::default();
+        assert_eq!(
+            apply(&mut unbound, emoji(1, OWNER, ChatKind::Private, &["111"])),
+            None,
+            "unbound"
+        );
+        for update in [
+            emoji(2, STRANGER, ChatKind::Private, &["111"]),
+            emoji(3, OWNER, ChatKind::Group, &["111"]),
+            emoji(4, OWNER, ChatKind::Private, &[]),
+            emoji(5, OWNER, ChatKind::Private, &["0"]),
+        ] {
+            let mut state = bound();
+            assert_eq!(apply(&mut state, update.clone()), None, "{update:?}");
+        }
+    }
+
+    #[test]
+    fn entities_are_read_from_telegrams_json() {
+        let update: Update = serde_json::from_str(
+            r#"{"update_id":1,"message":{"message_id":5,"date":0,"from":{"id":42,"is_bot":false,"first_name":"A"},"chat":{"id":42,"type":"private"},"text":"🎵 hi","entities":[{"type":"custom_emoji","offset":0,"length":2,"custom_emoji_id":"5368324170671202286"},{"type":"bold","offset":3,"length":2}]}}"#,
+        )
+        .unwrap();
+        let mut state = bound();
+        assert_eq!(
+            apply(&mut state, update),
+            Some(Event::EmojiSent(vec![
+                CustomEmojiId::parse("5368324170671202286").unwrap()
+            ]))
+        );
     }
 }
 //endregion

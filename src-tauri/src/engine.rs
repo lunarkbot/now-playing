@@ -20,10 +20,10 @@ use crate::media::{MediaSession, current, is_listenable, now_playing};
 use crate::power::PowerEvent;
 use crate::problem::Problem;
 use crate::profile::{self, ProfileError, unix_now};
-use crate::settings::{Settings, SettingsStore};
+use crate::settings::{Settings, SettingsError, SettingsStore};
 use crate::snapshot::{Broadcast, Condition, Snapshot};
 use crate::state::{State, StateError, StateFile};
-use crate::telegram::{Bot, TelegramError, Update};
+use crate::telegram::{Bot, CustomEmojiId, TelegramError, Update};
 use crate::token::{BotToken, TokenError};
 use crate::updates::{self, Event};
 
@@ -353,11 +353,18 @@ async fn run(
                 }
                 Some((batch, applied)) = updates.recv() => {
                     let outcome = core.apply_updates(batch);
-                    let _ = applied.send(outcome.saved);
+                    // Kept before the batch is confirmed, or a failure would lose the emoji; the
+                    // batch that comes again adds nothing twice.
+                    let added = add_sent_emoji(&store, &outcome.sent);
+                    let saved = outcome.saved && added.is_ok();
+                    let _ = applied.send(saved);
                     // Unsaved, the batch comes again: thanking now would thank twice.
-                    if outcome.saved && outcome.granted {
+                    if saved && outcome.granted {
                         core.acknowledge_grant().await;
                         core.follow_playback().await;
+                    }
+                    if saved && let Ok(Some(added)) = added {
+                        core.answer_sent_emoji(added).await;
                     }
                 }
                 _ = tick.tick() => core.follow_playback().await,
@@ -434,6 +441,8 @@ struct Applied {
     saved: bool,
     /// The owner granted emoji status access in it.
     granted: bool,
+    /// The custom emoji the owner sent the bot in it, each once.
+    sent: Vec<CustomEmojiId>,
 }
 
 /// What the engine works with.
@@ -691,10 +700,18 @@ impl Core {
     fn apply_updates(&mut self, batch: Vec<Update>) -> Applied {
         let mut link_changed = false;
         let mut granted = false;
+        let mut sent: Vec<CustomEmojiId> = Vec::new();
         for update in batch {
             match updates::apply(&mut self.state, update) {
                 Some(Event::BusinessLinkChanged(_)) => link_changed = true,
                 Some(Event::EmojiStatusAccessGranted) => granted = true,
+                Some(Event::EmojiSent(ids)) => {
+                    for id in ids {
+                        if !sent.contains(&id) {
+                            sent.push(id);
+                        }
+                    }
+                }
                 Some(Event::OwnerCandidate(_)) | None => {}
             }
         }
@@ -712,6 +729,21 @@ impl Core {
         Applied {
             saved: saved.is_ok(),
             granted,
+            sent,
+        }
+    }
+
+    /// Tells the owner, in the chat they sent them in, how many of their emoji joined the set.
+    async fn answer_sent_emoji(&self, added: usize) {
+        let Some(owner) = &self.state.owner else {
+            return;
+        };
+        if let Err(error) = self
+            .bot
+            .send_message(owner.id, &sent_emoji_reply(added), None)
+            .await
+        {
+            eprintln!("could not answer the owner's emoji: {error}");
         }
     }
 
@@ -822,6 +854,29 @@ impl Core {
     }
 }
 
+/// Adds the emoji the owner sent to the set: how many were new, `None` when none were sent.
+fn add_sent_emoji(
+    store: &SettingsStore,
+    sent: &[CustomEmojiId],
+) -> Result<Option<usize>, SettingsError> {
+    if sent.is_empty() {
+        return Ok(None);
+    }
+    let added = store.add_emoji_ids(sent).map(|(_, added)| Some(added));
+    if let Err(error) = &added {
+        eprintln!("could not add the owner's emoji to the set: {error}");
+    }
+    added
+}
+
+/// What the bot answers the owner's emoji with, once `added` of them joined the set.
+fn sent_emoji_reply(added: usize) -> String {
+    match added {
+        0 => "Already in your set.".to_owned(),
+        added => format!("Added {added} emoji to your set."),
+    }
+}
+
 /// A random number for picking an emoji: std keys every `RandomState` afresh, which is all a
 /// pick among a few emoji needs.
 fn random() -> u64 {
@@ -926,6 +981,13 @@ mod tests {
         let snapshot = StartError::Token(TokenError::Malformed).snapshot();
         assert!(!snapshot.needs_setup);
         assert_eq!(snapshot.problem, Some(Problem::Internal));
+    }
+
+    #[test]
+    fn the_bot_says_how_many_emoji_joined_the_set() {
+        assert_eq!(sent_emoji_reply(0), "Already in your set.");
+        assert_eq!(sent_emoji_reply(1), "Added 1 emoji to your set.");
+        assert_eq!(sent_emoji_reply(3), "Added 3 emoji to your set.");
     }
 }
 //endregion

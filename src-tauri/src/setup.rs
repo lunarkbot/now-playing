@@ -393,6 +393,7 @@ mod tests {
                 chat: Chat { kind },
                 text: Some("/start".to_owned()),
                 web_app_data: None,
+                entities: Vec::new(),
             }),
             business_connection: None,
         }

@@ -444,13 +444,30 @@ impl SettingsStore {
     /// A [`SettingsError`] if `id` is not a custom emoji id or the settings cannot be saved.
     pub fn add_emoji(&self, id: &str) -> Result<Settings, SettingsError> {
         let id = CustomEmojiId::parse(id)?;
-        self.change(|settings| {
-            if settings.has_emoji(Some(&id)) {
-                return false;
+        self.add_emoji_ids(&[id]).map(|(settings, _)| settings)
+    }
+
+    /// Adds the custom emoji of `ids` the set lacks, picked, in their order; returns the
+    /// settings as kept and how many were added.
+    ///
+    /// # Errors
+    ///
+    /// A [`SettingsError`] if the settings cannot be saved.
+    pub fn add_emoji_ids(&self, ids: &[CustomEmojiId]) -> Result<(Settings, usize), SettingsError> {
+        let mut added = 0;
+        let settings = self.change(|settings| {
+            for id in ids {
+                if !settings.has_emoji(Some(id)) {
+                    settings.emoji_set.push(SetEmoji {
+                        id: id.clone(),
+                        picked: true,
+                    });
+                    added += 1;
+                }
             }
-            settings.emoji_set.push(SetEmoji { id, picked: true });
-            true
-        })
+            added > 0
+        })?;
+        Ok((settings, added))
     }
 
     /// Lets the random modes pick the emoji `id`, or not.
@@ -669,6 +686,27 @@ mod tests {
         assert_eq!(kept.emoji_set, [in_set("111", true), in_set("222", true)]);
         let kept = store.set_all_emoji_picked(false).unwrap();
         assert_eq!(kept.emoji_set, [in_set("111", false), in_set("222", false)]);
+    }
+
+    #[test]
+    fn emoji_the_set_lacks_are_added_in_order_and_counted() {
+        let (store, _) = scratch_store("emoji-ids");
+        store.add_emoji("222").unwrap();
+        store.set_emoji_picked("222", false).unwrap();
+        let ids = [emoji("333"), emoji("222"), emoji("111")];
+        let (kept, added) = store.add_emoji_ids(&ids).unwrap();
+        assert_eq!(added, 2);
+        assert_eq!(
+            kept.emoji_set,
+            [
+                in_set("222", false),
+                in_set("333", true),
+                in_set("111", true)
+            ],
+            "one already there stays as it is"
+        );
+        let (_, again) = store.add_emoji_ids(&ids).unwrap();
+        assert_eq!(again, 0);
     }
 
     #[test]

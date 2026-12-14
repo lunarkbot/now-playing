@@ -38,6 +38,18 @@ pub struct Message {
     pub text: Option<String>,
     /// What a Mini App opened from a keyboard button sent back.
     pub web_app_data: Option<WebAppData>,
+    /// The marked-up parts of the text, custom emoji among them.
+    #[serde(default)]
+    pub entities: Vec<MessageEntity>,
+}
+
+/// A marked-up part of a message's text.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct MessageEntity {
+    /// The custom emoji shown there, for a custom emoji entity.
+    // Text, not a `CustomEmojiId`: one Telegram wrote oddly must not fail the whole batch of
+    // updates, which would then come again and again.
+    pub custom_emoji_id: Option<String>,
 }
 
 /// The data a Mini App sent with `Telegram.WebApp.sendData`.

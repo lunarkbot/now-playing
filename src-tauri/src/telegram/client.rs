@@ -298,7 +298,7 @@ impl Bot {
     }
 
     /// Sends a text message to the user in the private chat with the bot, with a keyboard
-    /// shown or taken away.
+    /// shown or taken away, or with `None` the keyboard left as it is.
     ///
     /// # Errors
     ///
@@ -308,13 +308,14 @@ impl Bot {
         &self,
         user: UserId,
         text: &str,
-        markup: &ReplyMarkup,
+        markup: Option<&ReplyMarkup>,
     ) -> Result<(), TelegramError> {
         #[derive(Serialize)]
         struct Params<'a> {
             chat_id: UserId,
             text: &'a str,
-            reply_markup: &'a ReplyMarkup,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            reply_markup: Option<&'a ReplyMarkup>,
         }
         let params = Params {
             chat_id: user,

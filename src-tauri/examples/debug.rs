@@ -272,6 +272,10 @@ async fn bind() -> Result<(), CliError> {
                 Some(Event::EmojiStatusAccessGranted) => {
                     println!("Emoji status access granted.");
                 }
+                Some(Event::EmojiSent(ids)) => {
+                    let ids: Vec<&str> = ids.iter().map(|id| id.as_str()).collect();
+                    println!("The owner sent custom emoji {}.", ids.join(", "));
+                }
                 None => {}
             }
         }
