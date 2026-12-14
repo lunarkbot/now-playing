@@ -210,20 +210,27 @@ function StartWithWindows() {
     const [busy, setBusy] = useState(false);
     // Only the latest request's answer is shown: a read sent before a change can land after it.
     const latest = useRef(0);
+    // No read is sent while a change is on its way: it could answer with the state before it.
+    const changing = useRef(false);
 
-    const ask = (request: Promise<Autostart | Error>) => {
+    const ask = (request: Promise<Autostart | Error>, change: boolean) => {
         const id = ++latest.current;
+        changing.current = change;
+        setBusy(change);
         void request.then((answer) => {
             if (id === latest.current) {
+                changing.current = false;
                 setState(answer);
                 setBusy(false);
             }
         });
     };
 
+    // On mount too, whatever the focus: the window may open without it, or get it before the
+    // focus listener is in place.
     useEffect(() => {
-        if (focused) {
-            ask(readAutostart());
+        if (!changing.current) {
+            ask(readAutostart(), false);
         }
     }, [focused]);
 
@@ -243,8 +250,7 @@ function StartWithWindows() {
                 checked={state === 'on' || state === 'onByPolicy'}
                 disabled={!changeable || busy}
                 onCheckedChange={(on) => {
-                    setBusy(true);
-                    ask(setAutostart(on));
+                    ask(setAutostart(on), true);
                 }}
             />
         </Row>
