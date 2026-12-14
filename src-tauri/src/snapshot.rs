@@ -33,14 +33,15 @@ pub struct Snapshot {
     pub needs_setup: bool,
 }
 
-/// The app's emoji status and when it expires unless set again.
+/// The app's emoji status and when another emoji takes its place.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShownEmojiStatus {
     /// The custom emoji id.
     pub custom_emoji_id: String,
-    /// When it expires, in Unix seconds.
-    pub expires_at: i64,
+    /// When the next emoji is picked, in Unix seconds; `None` when the emoji stays for the
+    /// session. Not its expiry, which the app keeps renewing.
+    pub next_pick_at: Option<i64>,
 }
 
 /// A track and the player it is in.
@@ -89,6 +90,8 @@ pub struct Broadcast<'a> {
     pub bio: &'a str,
     /// The app's emoji status, while one is set.
     pub emoji_status: Option<&'a EmojiStatus>,
+    /// When the next emoji is picked, in Unix seconds; `None` when the emoji stays.
+    pub next_emoji_at: Option<i64>,
 }
 
 /// What the engine is doing, apart from what plays.
@@ -168,10 +171,10 @@ impl Snapshot {
                 }),
             }),
             bio: broadcast.map(|b| b.bio.to_owned()),
-            emoji_status: broadcast.and_then(|b| b.emoji_status).and_then(|status| {
-                status.expires_at.map(|expires_at| ShownEmojiStatus {
+            emoji_status: broadcast.and_then(|b| {
+                b.emoji_status.map(|status| ShownEmojiStatus {
                     custom_emoji_id: status.custom_emoji_id.as_str().to_owned(),
-                    expires_at,
+                    next_pick_at: b.next_emoji_at,
                 })
             }),
             players: players
@@ -286,6 +289,7 @@ mod tests {
             session: &sessions[0],
             bio: "🎧 M83 — Midnight City",
             emoji_status: None,
+            next_emoji_at: None,
         };
         let players = [known("Spotify.exe", "Spotify", true)];
         let snapshot = Snapshot::new(
@@ -352,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn emoji_status_is_shown_with_its_expiry() {
+    fn emoji_status_is_shown_with_its_next_pick() {
         let sessions = [session("Spotify.exe", PlaybackStatus::Playing, "Song")];
         let status = EmojiStatus {
             custom_emoji_id: crate::telegram::CustomEmojiId::parse("5368324170671202286").unwrap(),
@@ -362,6 +366,7 @@ mod tests {
             session: &sessions[0],
             bio: "🎧 M83 — Song",
             emoji_status: Some(&status),
+            next_emoji_at: Some(1_700_000_900),
         };
         let json = serde_json::to_value(Snapshot::new(
             condition(Status::Broadcasting),
@@ -374,7 +379,7 @@ mod tests {
             json.ok().map(|json| json["emojiStatus"].clone()),
             Some(serde_json::json!({
                 "customEmojiId": "5368324170671202286",
-                "expiresAt": 1_700_000_600,
+                "nextPickAt": 1_700_000_900,
             }))
         );
     }
@@ -387,6 +392,7 @@ mod tests {
             session: &stopped,
             bio: "🎧 M83 — Midnight City",
             emoji_status: None,
+            next_emoji_at: None,
         };
         let snapshot = Snapshot::new(
             condition(Status::Broadcasting),
@@ -415,6 +421,7 @@ mod tests {
             session: &broadcast_from,
             bio: "🎧 M83 — Midnight City",
             emoji_status: None,
+            next_emoji_at: None,
         };
         let snapshot = Snapshot::new(
             condition(Status::Broadcasting),
@@ -434,6 +441,7 @@ mod tests {
             session: &broadcast_from,
             bio: "🎧 M83 — Midnight City",
             emoji_status: None,
+            next_emoji_at: None,
         };
         let snapshot = Snapshot::new(
             condition(Status::Broadcasting),

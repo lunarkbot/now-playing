@@ -17,7 +17,7 @@ const SENT = {
     bio: '🎧 M83 — Midnight City',
     emojiStatus: {
         customEmojiId: '5368324170671202286',
-        expiresAt: 1700000600,
+        nextPickAt: 1700000900,
     },
     players: [
         { name: 'Spotify', state: 'playing' },
@@ -40,6 +40,14 @@ describe('parseSnapshot', () => {
             emojiStatus: null,
         };
         expect(parseSnapshot(error)).toEqual(error);
+    });
+
+    it('reads an emoji status that stays for the session', () => {
+        const staying = {
+            ...SENT,
+            emojiStatus: { customEmojiId: '1', nextPickAt: null },
+        };
+        expect(parseSnapshot(staying)).toEqual(staying);
     });
 
     it('reads a snapshot with nothing playing', () => {
@@ -73,12 +81,12 @@ describe('parseSnapshot', () => {
         ['a numeric bio', { ...SENT, bio: 22 }],
         ['emoji status missing', { ...SENT, emojiStatus: undefined }],
         [
-            'an emoji status without its expiry',
+            'an emoji status without its next pick',
             { ...SENT, emojiStatus: { customEmojiId: '1' } },
         ],
         [
             'an emoji status with a numeric id',
-            { ...SENT, emojiStatus: { customEmojiId: 1, expiresAt: 2 } },
+            { ...SENT, emojiStatus: { customEmojiId: 1, nextPickAt: 2 } },
         ],
         ['paused missing', { ...SENT, paused: undefined }],
         ['restored as a string', { ...SENT, restored: 'yes' }],

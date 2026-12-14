@@ -155,6 +155,14 @@ impl EmojiPick {
     pub fn emoji(&self) -> Option<&CustomEmojiId> {
         self.current.as_ref().map(|(id, _)| id)
     }
+
+    /// When [`Self::follow`] picks again, `repick` after the emoji picked; `None` without a
+    /// pick or a `repick`.
+    #[must_use]
+    pub fn next_pick(&self, repick: Option<Duration>) -> Option<Instant> {
+        let (_, picked_at) = self.current.as_ref()?;
+        picked_at.checked_add(repick?)
+    }
 }
 
 /// What the profile should show while a session broadcasts.
@@ -693,6 +701,17 @@ mod tests {
         // The same random number would pick 1 again: the last one is left out.
         pick.follow(true, &ids, every, start + Duration::from_secs(300), 0);
         assert_eq!(pick.emoji(), Some(&emoji("2")));
+    }
+
+    #[test]
+    fn the_next_pick_is_due_only_every_n_minutes() {
+        let start = Instant::now();
+        let every = Duration::from_secs(300);
+        let mut pick = EmojiPick::default();
+        assert_eq!(pick.next_pick(Some(every)), None);
+        pick.follow(true, &pool(&["1", "2"]), Some(every), start, 0);
+        assert_eq!(pick.next_pick(Some(every)), Some(start + every));
+        assert_eq!(pick.next_pick(None), None);
     }
 
     #[test]

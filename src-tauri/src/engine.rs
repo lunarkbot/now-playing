@@ -598,6 +598,7 @@ impl Core {
                 session,
                 bio,
                 emoji_status: self.written.emoji_status(),
+                next_emoji_at: self.next_emoji_at(),
             }),
             _ => None,
         };
@@ -692,6 +693,16 @@ impl Core {
 
     /// Picks the session's emoji, or none between sessions; a new session may try an emoji
     /// status Telegram denied the last one.
+    /// When another emoji is picked, in Unix seconds: in Every N minutes, from two or more.
+    fn next_emoji_at(&self) -> Option<i64> {
+        let next = self.emoji_pick.next_pick(self.settings.emoji_repick())?;
+        if self.settings.emoji_pool().len() < 2 {
+            return None;
+        }
+        let left = next.saturating_duration_since(Instant::now()).as_secs();
+        Some(unix_now().saturating_add(i64::try_from(left).unwrap_or(i64::MAX)))
+    }
+
     fn pick_emoji(&mut self, now: Instant) {
         let in_session = self.wanted_bio().is_some();
         if !in_session {

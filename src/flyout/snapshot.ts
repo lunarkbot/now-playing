@@ -25,11 +25,11 @@ export interface ShownTrack {
     readonly playing: boolean;
 }
 
-/** The app's emoji status and when it expires unless set again. */
+/** The app's emoji status and when another emoji takes its place. */
 export interface ShownEmojiStatus {
     readonly customEmojiId: string;
-    /** In Unix seconds. */
-    readonly expiresAt: number;
+    /** In Unix seconds; `null` when the emoji stays for the session. */
+    readonly nextPickAt: number | null;
 }
 
 /** An allowed player and what it is doing. */
@@ -97,13 +97,16 @@ function parseEmojiStatus(value: unknown): ShownEmojiStatus | null | Error {
     if (!isRecord(value)) {
         return new Error('emojiStatus is neither an object nor null');
     }
-    const { customEmojiId, expiresAt } = value;
-    if (typeof customEmojiId !== 'string' || typeof expiresAt !== 'number') {
+    const { customEmojiId, nextPickAt } = value;
+    if (
+        typeof customEmojiId !== 'string' ||
+        (nextPickAt !== null && typeof nextPickAt !== 'number')
+    ) {
         return new Error(
-            'emojiStatus needs a string customEmojiId and a numeric expiresAt',
+            'emojiStatus needs a string customEmojiId and a numeric or null nextPickAt',
         );
     }
-    return { customEmojiId, expiresAt };
+    return { customEmojiId, nextPickAt };
 }
 
 function parsePlayer(value: unknown, index: number): Player | Error {

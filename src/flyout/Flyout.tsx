@@ -19,6 +19,8 @@ import { Button } from '@/components/ui/button.tsx';
 import { Pill } from '@/components/ui/pill.tsx';
 import { cn } from '@/lib/utils.ts';
 
+import { pictureUrl } from '@/settings/emojiFiles.ts';
+
 import { copyText } from './copyText.ts';
 import { PlayingBars } from './PlayingBars.tsx';
 import type {
@@ -389,27 +391,60 @@ function BioPreview({ bio }: { bio: string }) {
     );
 }
 
-/** The app's emoji status and the time it lasts until; the app sets it again before then. */
+/** The app's emoji status, and when the next one is picked in Every N minutes. */
 function EmojiStatusLine({ status }: { status: ShownEmojiStatus }) {
-    const until = new Date(status.expiresAt * 1000).toLocaleTimeString([], {
-        hour: '2-digit',
-        minute: '2-digit',
-    });
+    const next =
+        status.nextPickAt === null
+            ? null
+            : new Date(status.nextPickAt * 1000).toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit',
+              });
     return (
         <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span>Emoji status</span>
             <span className="flex items-center gap-1.5">
-                <span
-                    title={status.customEmojiId}
-                    className="flex size-[22px] items-center justify-center rounded-[5px] bg-primary-subtle text-primary-subtle-foreground"
-                >
-                    <Smile className="size-3.5" />
-                </span>
-                <span className="text-foreground tabular-nums">
-                    until {until}
-                </span>
+                <EmojiStill id={status.customEmojiId} />
+                {next !== null && (
+                    <span className="text-foreground tabular-nums">
+                        next at {next}
+                    </span>
+                )}
             </span>
         </div>
+    );
+}
+
+/** The emoji's still picture; the stand-in tile until it loads, or if it cannot. */
+function EmojiStill({ id }: { id: string }) {
+    // The id whose picture loaded: another id shows the stand-in until its own does.
+    const [loaded, setLoaded] = useState<string | null>(null);
+    const shown = loaded === id;
+    return (
+        <span
+            title={id}
+            className={cn(
+                'relative flex size-[22px] items-center justify-center rounded-[5px]',
+                !shown && 'bg-primary-subtle text-primary-subtle-foreground',
+            )}
+        >
+            {!shown && <Smile className="size-3.5" />}
+            <img
+                src={pictureUrl(id)}
+                alt=""
+                draggable={false}
+                onLoad={() => {
+                    setLoaded(id);
+                }}
+                onError={() => {
+                    setLoaded(null);
+                }}
+                className={cn(
+                    'absolute inset-0 size-full',
+                    !shown && 'invisible',
+                )}
+            />
+        </span>
     );
 }
 
