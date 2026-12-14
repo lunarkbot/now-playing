@@ -86,8 +86,8 @@ export function compile(found: readonly FoundPackage[]): Notices {
     const indexes = new Map<string, number>();
     const sorted = [...found].sort(
         (a, b) =>
-            a.name.localeCompare(b.name) ||
-            (a.version ?? '').localeCompare(b.version ?? ''),
+            a.name.localeCompare(b.name, 'en') ||
+            (a.version ?? '').localeCompare(b.version ?? '', 'en'),
     );
     const packages = sorted.map((item) => {
         if (item.texts.length === 0) {
@@ -99,16 +99,21 @@ export function compile(found: readonly FoundPackage[]): Notices {
             name: item.name,
             version: item.version,
             license: item.license,
-            texts: item.texts.map((raw) => {
-                const text = normalize(raw);
-                let index = indexes.get(text);
-                if (index === undefined) {
-                    index = texts.length;
-                    texts.push(text);
-                    indexes.set(text, index);
-                }
-                return index;
-            }),
+            // A crate's license-file may also be one of the files found by name.
+            texts: [
+                ...new Set(
+                    item.texts.map((raw) => {
+                        const text = normalize(raw);
+                        let index = indexes.get(text);
+                        if (index === undefined) {
+                            index = texts.length;
+                            texts.push(text);
+                            indexes.set(text, index);
+                        }
+                        return index;
+                    }),
+                ),
+            ],
         };
     });
     return { packages, texts };

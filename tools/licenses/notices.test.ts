@@ -56,6 +56,18 @@ describe('third-party notices', () => {
         });
     });
 
+    it('lists a text a package carries twice once', () => {
+        const notices = compile([
+            {
+                name: 'a',
+                version: '1.0.0',
+                license: 'MIT',
+                texts: ['MIT a', 'MIT a\r\n'],
+            },
+        ]);
+        expect(notices.packages[0]?.texts).toEqual([0]);
+    });
+
     it('refuses a package without a license text', () => {
         expect(() =>
             compile([
