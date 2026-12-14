@@ -3,7 +3,6 @@ import { useEffect, useState } from 'react';
 
 import { Button } from '@/components/ui/button.tsx';
 import { Pill } from '@/components/ui/pill.tsx';
-import { useSnapshot } from '@/flyout/useSnapshot.ts';
 
 import {
     type BotProfile,
@@ -15,7 +14,10 @@ import { type BusinessCheck, checkBusiness } from './business.ts';
 import { Instruction } from './Instruction.tsx';
 import { WizardPage } from './WizardPage.tsx';
 
-/** Step 3: the Business connection, checked again whenever the engine sees it change. */
+/** How long the step waits after each answer before asking Telegram again. */
+const RECHECK_AFTER_MS = 5_000;
+
+/** Step 3: the Business connection, checked again every few seconds while shown. */
 export function BusinessStep({
     bot,
     onBack,
@@ -25,13 +27,11 @@ export function BusinessStep({
     onBack: () => void;
     onDone: () => void;
 }) {
-    // The engine hears the owner connect the bot or change its rights, and its problem
-    // changes with them: each change is a reason to ask Telegram again.
-    const engineProblem = useSnapshot()?.problem ?? null;
+    // Asked again on a timer: a change of chat access alone changes nothing the engine
+    // publishes, and Telegram sends no update for a failure to pass.
     const [attempt, setAttempt] = useState(0);
-    const reason = `${String(attempt)}:${engineProblem ?? ''}`;
     const [answer, setAnswer] = useState<{
-        reason: string;
+        attempt: number;
         result: BusinessCheck | TokenCheckError;
     } | null>(null);
 
@@ -39,15 +39,30 @@ export function BusinessStep({
         let current = true;
         void checkBusiness().then((result) => {
             if (current) {
-                setAnswer({ reason, result });
+                setAnswer({ attempt, result });
             }
         });
         return () => {
             current = false;
         };
-    }, [reason]);
+    }, [attempt]);
 
-    const checking = answer?.reason !== reason;
+    const answered = answer?.attempt;
+    useEffect(() => {
+        if (answered === undefined) {
+            return;
+        }
+        const timer = setTimeout(() => {
+            // "Check again" may have started a newer check meanwhile.
+            setAttempt((count) => (count === answered ? count + 1 : count));
+        }, RECHECK_AFTER_MS);
+        return () => {
+            clearTimeout(timer);
+        };
+    }, [answered]);
+
+    // Only the first answer is waited for: later checks keep the last one shown.
+    const checking = answer === null;
     const result = answer?.result;
     const check = typeof result === 'object' ? result : null;
     const failure = typeof result === 'string' ? result : null;
@@ -114,7 +129,6 @@ export function BusinessStep({
                 </div>
                 <div className="flex items-center gap-3">
                     <Button
-                        disabled={checking}
                         onClick={() => {
                             setAttempt((count) => count + 1);
                         }}
@@ -122,7 +136,7 @@ export function BusinessStep({
                         <RotateCw />
                         Check again
                     </Button>
-                    {failure !== null && !checking && (
+                    {failure !== null && (
                         <Pill tone="error">{FAILURES[failure]}</Pill>
                     )}
                 </div>
