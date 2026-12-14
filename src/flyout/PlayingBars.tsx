@@ -1,7 +1,8 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 
 import { useReducedMotion } from '@/lib/useReducedMotion.ts';
 import { cn } from '@/lib/utils.ts';
+import { useWindowFocused } from '@/lib/useWindowFocused.ts';
 
 /** The height every bar rests at, as in the tray's idle icon; in sixteenths of the size. */
 const REST = 4;
@@ -27,15 +28,23 @@ const BARS: readonly Bar[] = [
 ];
 
 /**
- * The app's four bars, moving like an equalizer while `live`, else low and grey as the tray's
- * idle icon. Still, in the mark's own shape, when Windows asks for less motion.
+ * The app's four bars, moving like an equalizer while `live` and on screen, else low and grey
+ * as the tray's idle icon. Still, in the mark's own shape, when Windows asks for less motion.
  */
 export function PlayingBars({ live, size }: { live: boolean; size: number }) {
     const bars = useRef<(HTMLSpanElement | null)[]>([]);
+    const placed = useRef(false);
     const reduced = useReducedMotion();
+    // The flyout keeps its page while hidden, and hides once it loses the focus.
+    const shown = useWindowFocused();
+    const moving = live && shown;
     const unit = size / 16;
 
-    useEffect(() => {
+    // Before paint, so a bar is never drawn without its height.
+    useLayoutEffect(() => {
+        const first = !placed.current;
+        placed.current = true;
+        const px = (height: number) => `${String(height * unit)}px`;
         BARS.forEach((shape, index) => {
             const bar = bars.current[index];
             if (bar === undefined || bar === null) {
@@ -46,29 +55,44 @@ export function PlayingBars({ live, size }: { live: boolean; size: number }) {
             for (const running of bar.getAnimations()) {
                 running.cancel();
             }
-            const px = (height: number) => `${String(height * unit)}px`;
             if (reduced) {
                 bar.style.height = px(live ? shape.height : REST);
                 return;
             }
             bar.style.height = px(REST);
-            bar.animate([{ height: from }, { height: px(REST) }], {
-                duration: SETTLE_MS,
-                easing: 'ease-out',
-            });
-            if (live) {
+            const settle =
+                !first && Math.abs(parseFloat(from) - REST * unit) > 0.5;
+            if (settle) {
+                bar.animate([{ height: from }, { height: px(REST) }], {
+                    duration: SETTLE_MS,
+                    easing: 'ease-out',
+                });
+            }
+            if (moving) {
                 bar.animate(
                     shape.moves.map((height) => ({ height: px(height) })),
                     {
                         duration: shape.period,
-                        delay: SETTLE_MS,
+                        delay: settle ? SETTLE_MS : 0,
                         iterations: Infinity,
                         easing: 'ease-in-out',
                     },
                 );
             }
         });
-    }, [live, reduced, unit]);
+    }, [live, moving, reduced, unit]);
+
+    // An endless animation would outlive its bar.
+    useEffect(() => {
+        const mounted = [...bars.current];
+        return () => {
+            for (const bar of mounted) {
+                for (const running of bar?.getAnimations() ?? []) {
+                    running.cancel();
+                }
+            }
+        };
+    }, []);
 
     return (
         <div
