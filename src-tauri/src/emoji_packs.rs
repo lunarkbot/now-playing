@@ -5,6 +5,7 @@
 use serde::{Serialize, Serializer};
 
 use crate::telegram::{Bot, CustomEmojiId, StickerType, TelegramError};
+use crate::token::TokenError;
 
 /// The longest name Telegram gives a sticker set.
 const MAX_NAME_LENGTH: usize = 64;
@@ -33,9 +34,12 @@ pub enum PackError {
     /// The pack holds stickers, which cannot be an emoji status.
     #[error("that pack has stickers, not custom emoji")]
     NotEmoji,
-    /// No bot token is stored, or none could be read.
+    /// No bot token is stored.
     #[error("the bot is not set up")]
     NoBot,
+    /// The stored bot token could not be read.
+    #[error(transparent)]
+    Token(#[from] TokenError),
     /// Telegram did not answer.
     #[error("Telegram cannot be reached; try again in a moment")]
     Offline,
@@ -61,14 +65,12 @@ impl Serialize for PackError {
     }
 }
 
-/// The pack `link` points at, asked of Telegram.
+/// The pack called `name`, as [`pack_name`] reads it out of a link, asked of Telegram.
 ///
 /// # Errors
 ///
-/// [`PackError::NotALink`] for text that is no pack link, before any call; otherwise a
-/// [`PackError`] when the pack cannot be had, or holds no custom emoji.
-pub async fn find(bot: &Bot, link: &str) -> Result<EmojiPack, PackError> {
-    let name = pack_name(link).ok_or(PackError::NotALink)?;
+/// A [`PackError`] when the pack cannot be had, or holds no custom emoji.
+pub async fn find(bot: &Bot, name: &str) -> Result<EmojiPack, PackError> {
     let set = bot.get_sticker_set(name).await?;
     if set.sticker_type != StickerType::CustomEmoji {
         return Err(PackError::NotEmoji);
@@ -84,19 +86,33 @@ pub async fn find(bot: &Bot, link: &str) -> Result<EmojiPack, PackError> {
 }
 
 /// The pack name in `link`: `https://t.me/addemoji/<name>`, with or without its scheme, or
-/// the same for `addstickers`.
-fn pack_name(link: &str) -> Option<&str> {
+/// the same for `addstickers`; all but the name in any case, as a pasted link may come.
+///
+/// # Errors
+///
+/// [`PackError::NotALink`] for text that is no pack link.
+pub fn pack_name(link: &str) -> Result<&str, PackError> {
+    read_name(link).ok_or(PackError::NotALink)
+}
+
+fn read_name(link: &str) -> Option<&str> {
     let link = link.trim();
-    let address = link
-        .strip_prefix("https://")
-        .or_else(|| link.strip_prefix("http://"))
+    let address = strip_prefix_ignoring_case(link, "https://")
+        .or_else(|| strip_prefix_ignoring_case(link, "http://"))
         .unwrap_or(link);
-    let path = address.strip_prefix("t.me/")?;
-    let name = path
-        .strip_prefix("addemoji/")
-        .or_else(|| path.strip_prefix("addstickers/"))?;
+    let path = strip_prefix_ignoring_case(address, "t.me/")?;
+    let name = strip_prefix_ignoring_case(path, "addemoji/")
+        .or_else(|| strip_prefix_ignoring_case(path, "addstickers/"))?;
     let name = name.split(['/', '?', '#']).next()?;
     is_pack_name(name).then_some(name)
+}
+
+/// `text` past `prefix`, which it starts with in any ASCII case.
+fn strip_prefix_ignoring_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| text.get(prefix.len()..))
+        .flatten()
 }
 
 /// Whether `name` is shaped as Telegram names a sticker set: a letter, then letters, digits
@@ -134,11 +150,12 @@ mod tests {
             "https://t.me/addemoji/Notes/",
             "https://t.me/addemoji/Notes?startapp=1",
             "https://t.me/addstickers/Notes",
+            "HTTPS://T.me/AddEmoji/Notes",
         ] {
-            assert_eq!(pack_name(link), Some("Notes"), "{link}");
+            assert_eq!(read_name(link), Some("Notes"), "{link}");
         }
         assert_eq!(
-            pack_name("t.me/addemoji/Music_2_by_somebot"),
+            read_name("t.me/addemoji/Music_2_by_somebot"),
             Some("Music_2_by_somebot")
         );
     }
@@ -158,15 +175,17 @@ mod tests {
             "https://t.me.example.com/addemoji/Notes",
             "ftp://t.me/addemoji/Notes",
             too_long.as_str(),
+            "t.mé/addemoji/Notes",
         ] {
-            assert_eq!(pack_name(text), None, "{text}");
+            assert_eq!(read_name(text), None, "{text}");
         }
+        assert!(matches!(pack_name("Notes"), Err(PackError::NotALink)));
     }
 
     #[tokio::test]
     async fn a_pack_of_custom_emoji_is_found_by_its_name() {
         let api = fake_api::serve(&[("getStickerSet", EMOJI_PACK)]);
-        let pack = find(&api.bot, "https://t.me/addemoji/Notes").await.unwrap();
+        let pack = find(&api.bot, "Notes").await.unwrap();
         assert_eq!(
             pack,
             EmojiPack {
@@ -186,20 +205,12 @@ mod tests {
     #[tokio::test]
     async fn a_pack_that_is_not_one_of_custom_emoji_is_refused() {
         let api = fake_api::serve(&[("getStickerSet", STICKER_PACK)]);
-        let found = find(&api.bot, "https://t.me/addstickers/Cats").await;
+        let found = find(&api.bot, "Cats").await;
         assert!(matches!(found, Err(PackError::NotEmoji)), "{found:?}");
 
         let api = fake_api::serve(&[("getStickerSet", NO_SUCH_SET)]);
-        let found = find(&api.bot, "https://t.me/addemoji/Gone").await;
+        let found = find(&api.bot, "Gone").await;
         assert!(matches!(found, Err(PackError::NotFound)), "{found:?}");
-    }
-
-    #[tokio::test]
-    async fn text_that_is_no_link_asks_telegram_nothing() {
-        let api = fake_api::serve(&[("getStickerSet", EMOJI_PACK)]);
-        let found = find(&api.bot, "Notes").await;
-        assert!(matches!(found, Err(PackError::NotALink)), "{found:?}");
-        assert!(api.calls().is_empty());
     }
 }
 //endregion

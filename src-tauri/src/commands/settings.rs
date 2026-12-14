@@ -87,13 +87,9 @@ pub async fn add_emoji_list(app: AppHandle, ids: Vec<String>) -> Result<Settings
 /// A [`PackError`] if `link` is no pack link, or the pack cannot be had.
 #[tauri::command]
 pub async fn find_emoji_pack(link: String) -> Result<EmojiPack, PackError> {
-    let token = BotToken::load()
-        .map_err(|error| {
-            eprintln!("{error}");
-            PackError::NoBot
-        })?
-        .ok_or(PackError::NoBot)?;
-    emoji_packs::find(&Bot::new(&token)?, &link).await
+    let name = emoji_packs::pack_name(&link)?;
+    let token = BotToken::load()?.ok_or(PackError::NoBot)?;
+    emoji_packs::find(&Bot::new(&token)?, name).await
 }
 
 /// Lets the random modes pick the emoji `id`, or not; returns the settings as kept.
