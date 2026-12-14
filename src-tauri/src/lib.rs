@@ -4,6 +4,7 @@
 pub mod app_windows;
 #[cfg(windows)]
 pub mod apps;
+pub mod autostart;
 #[cfg(windows)]
 pub mod commands;
 pub mod emoji_access;
@@ -63,11 +64,13 @@ pub fn run() {
             commands::settings::add_emoji,
             commands::settings::add_emoji_list,
             commands::settings::find_emoji_pack,
+            commands::settings::get_autostart,
             commands::settings::get_settings,
             commands::settings::open_settings,
             commands::settings::remove_emoji,
             commands::settings::remove_player,
             commands::settings::set_all_emoji_picked,
+            commands::settings::set_autostart,
             commands::settings::set_emoji_picked,
             commands::settings::set_fixed_emoji,
             commands::settings::set_player_allowed,

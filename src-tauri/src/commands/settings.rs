@@ -3,6 +3,7 @@
 use tauri::{AppHandle, Emitter, Manager, State, async_runtime};
 
 use crate::app_windows;
+use crate::autostart::{self, Autostart, AutostartError};
 use crate::emoji_packs::{self, EmojiPack, PackError};
 use crate::settings::{Settings, SettingsError, SettingsPatch, SettingsStore};
 use crate::telegram::{Bot, CustomEmojiId};
@@ -15,6 +16,26 @@ const SETTINGS_EVENT: &str = "settings";
 #[tauri::command]
 pub fn get_settings(store: State<'_, SettingsStore>) -> Settings {
     store.current()
+}
+
+/// Whether Windows starts the app when the user signs in.
+///
+/// # Errors
+///
+/// An [`AutostartError`] if Windows cannot tell.
+#[tauri::command]
+pub async fn get_autostart() -> Result<Autostart, AutostartError> {
+    autostart::current().await
+}
+
+/// Asks Windows to start the app when the user signs in, or not; returns what Windows kept.
+///
+/// # Errors
+///
+/// An [`AutostartError`] if Windows cannot read or change it.
+#[tauri::command]
+pub async fn set_autostart(on: bool) -> Result<Autostart, AutostartError> {
+    autostart::set(on).await
 }
 
 /// Applies `patch` to the settings and saves them; returns them as kept.

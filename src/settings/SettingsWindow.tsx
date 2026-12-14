@@ -1,8 +1,10 @@
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 
 import { SegmentedControl } from '@/components/ui/segmented-control.tsx';
 import { Switch } from '@/components/ui/switch.tsx';
+import { useWindowFocused } from '@/lib/useWindowFocused.ts';
 
+import { type Autostart, readAutostart, setAutostart } from './autostart.ts';
 import { EmojiStatus } from './EmojiStatus.tsx';
 import { Row, Section } from './layout.tsx';
 
@@ -115,6 +117,9 @@ function General({ settings }: { settings: Settings }) {
                     />
                 </Row>
             </Section>
+            <Section title="Startup">
+                <StartWithWindows />
+            </Section>
             <Section title="Behavior">
                 <Row
                     label="Restore my bio on quit or sleep"
@@ -165,6 +170,68 @@ function General({ settings }: { settings: Settings }) {
                 </Row>
             </Section>
         </>
+    );
+}
+
+/** What "Start with Windows" says in each state Windows reports. */
+const AUTOSTART_DESCRIPTIONS: Record<Autostart, string> = {
+    unavailable: 'Available when installed from the Microsoft Store.',
+    off: 'Opens quietly in the tray after you sign in.',
+    on: 'Opens quietly in the tray after you sign in.',
+    offByUser:
+        'Turned off in Windows. Turn it on in Settings › Apps › Startup.',
+    offByPolicy: 'Turned off by your organization.',
+    onByPolicy: 'Turned on by your organization.',
+};
+
+/**
+ * The switch for the package's startup task, as Windows keeps it: read again each time the
+ * window comes back, since Task Manager and Windows Settings change it too.
+ */
+function StartWithWindows() {
+    const focused = useWindowFocused();
+    const [state, setState] = useState<Autostart | Error | null>(null);
+    const [busy, setBusy] = useState(false);
+    // Only the latest request's answer is shown: a read sent before a change can land after it.
+    const latest = useRef(0);
+
+    const ask = (request: Promise<Autostart | Error>) => {
+        const id = ++latest.current;
+        void request.then((answer) => {
+            if (id === latest.current) {
+                setState(answer);
+                setBusy(false);
+            }
+        });
+    };
+
+    useEffect(() => {
+        if (focused) {
+            ask(readAutostart());
+        }
+    }, [focused]);
+
+    const changeable = state === 'on' || state === 'off';
+    return (
+        <Row
+            label="Start with Windows"
+            description={
+                state instanceof Error
+                    ? 'Windows did not say whether it starts the app. Come back to this window to ask again.'
+                    : AUTOSTART_DESCRIPTIONS[state ?? 'off']
+            }
+            disabled={!changeable}
+        >
+            <Switch
+                label="Start with Windows"
+                checked={state === 'on' || state === 'onByPolicy'}
+                disabled={!changeable || busy}
+                onCheckedChange={(on) => {
+                    setBusy(true);
+                    ask(setAutostart(on));
+                }}
+            />
+        </Row>
     );
 }
 
