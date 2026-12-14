@@ -110,6 +110,8 @@ pub struct Engine {
     paused: watch::Sender<bool>,
     /// Counts the user's retries; the engine and the poller each watch it.
     retries: watch::Sender<u64>,
+    /// Why the bot's updates cannot be read now, if they cannot.
+    unheard: Arc<Mutex<Option<Problem>>>,
     stopping: AtomicBool,
     stopped: AtomicBool,
 }
@@ -130,13 +132,22 @@ impl Engine {
             pauses: pause_requests,
             retries: retry_requests,
         };
-        async_runtime::spawn(run(requests, pause_control, store, power, publish));
+        let unheard = Arc::new(Mutex::new(None));
+        async_runtime::spawn(run(
+            requests,
+            pause_control,
+            store,
+            power,
+            publish,
+            Arc::clone(&unheard),
+        ));
         Self {
             stops,
             restarts,
             snapshot,
             paused,
             retries,
+            unheard,
             stopping: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
         }
@@ -155,6 +166,14 @@ impl Engine {
             *current = paused;
             changed
         });
+    }
+
+    /// Why the bot's updates cannot be read now, if they cannot: the last read's failure, or
+    /// what keeps the engine from starting. The snapshot's problem may put another ahead of it,
+    /// such as a Business connection not there yet, which only these reads can bring.
+    #[must_use]
+    pub fn updates_problem(&self) -> Option<Problem> {
+        *self.unheard.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Tries again at once what failed: opening the engine, calling Telegram, writing the
@@ -229,6 +248,7 @@ async fn run(
     store: SettingsStore,
     mut power: mpsc::UnboundedReceiver<PowerEvent>,
     publish: watch::Sender<Snapshot>,
+    unheard: Arc<Mutex<Option<Problem>>>,
 ) {
     let Requests {
         stops: mut stop_requests,
@@ -240,10 +260,16 @@ async fn run(
     'open: loop {
         let mut core = loop {
             match Core::open(pause_control.clone()).await {
-                Ok(core) => break core,
+                Ok(mut core) => {
+                    *unheard.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                    core.poll_problem = Arc::clone(&unheard);
+                    break core;
+                }
                 Err(error) => {
                     eprintln!("Now Playing Status is idle: {error}");
-                    publish.send_replace(error.snapshot());
+                    let snapshot = error.snapshot();
+                    *unheard.lock().unwrap_or_else(PoisonError::into_inner) = snapshot.problem;
+                    publish.send_replace(snapshot);
                     loop {
                         tokio::select! {
                             biased;

@@ -1,5 +1,5 @@
 import { Check, RotateCw, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button.tsx';
 import { Pill } from '@/components/ui/pill.tsx';
@@ -30,6 +30,8 @@ export function BusinessStep({
     // Asked again on a timer: a change of chat access alone changes nothing the engine
     // publishes, and Telegram sends no update for a failure to pass.
     const [attempt, setAttempt] = useState(0);
+    // Whether the next check is the user's "Check again" rather than the timer's.
+    const clicked = useRef(false);
     const [answer, setAnswer] = useState<{
         attempt: number;
         result: BusinessCheck | TokenCheckError;
@@ -37,7 +39,9 @@ export function BusinessStep({
 
     useEffect(() => {
         let current = true;
-        void checkBusiness().then((result) => {
+        const retry = clicked.current;
+        clicked.current = false;
+        void checkBusiness(retry).then((result) => {
             if (current) {
                 setAnswer({ attempt, result });
             }
@@ -153,6 +157,7 @@ export function BusinessStep({
                 <div className="flex items-center gap-3">
                     <Button
                         onClick={() => {
+                            clicked.current = true;
                             setAttempt((count) => count + 1);
                         }}
                     >

@@ -37,12 +37,17 @@ export function parseBusinessCheck(value: unknown): BusinessCheck | Error {
     return { active, canEditBio, reachesChats, movesStarsOrGifts, ready };
 }
 
-/** Asks Telegram for the owner's Business connection as it is now. */
-export async function checkBusiness(): Promise<
-    BusinessCheck | TokenCheckError
-> {
+/**
+ * Asks Telegram for the owner's Business connection as it is now. `retry`, for the user's own
+ * click only, has the engine's failing reads try again at once.
+ */
+export async function checkBusiness(
+    retry: boolean,
+): Promise<BusinessCheck | TokenCheckError> {
     try {
-        const check = parseBusinessCheck(await invoke('check_business'));
+        const check = parseBusinessCheck(
+            await invoke('check_business', { retry }),
+        );
         return check instanceof Error ? 'internal' : check;
     } catch (error: unknown) {
         return parseTokenCheckError(error);

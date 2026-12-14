@@ -438,22 +438,26 @@ pub async fn emoji_access_granted(app: AppHandle) -> Result<bool, TokenCheckErro
     let granted = state.bot == Some(token.bot()) && state.emoji_status_granted;
     if !granted && let Some(engine) = app.try_state::<Engine>() {
         // Asked every few seconds: no `retry` here, which would cut a rate limit's wait short.
-        let problem = engine.snapshot().borrow().problem;
-        if let Some(error) = problem.and_then(TokenCheckError::of_engine) {
+        if let Some(error) = engine
+            .updates_problem()
+            .and_then(TokenCheckError::of_engine)
+        {
             return Err(error);
         }
     }
     Ok(granted)
 }
 
-/// What the Business step shows: the owner's connection as Telegram has it now.
+/// What the Business step shows: the owner's connection as Telegram has it now. With `retry`,
+/// the engine's reads, failing, try again at once: only for the user's own click, since the
+/// step asks every few seconds and would cut a rate limit's wait short.
 ///
 /// # Errors
 ///
 /// A [`TokenCheckError`] if no token is stored, the state cannot be read, Telegram does not
 /// answer, or, while no connection is known, the engine cannot hear Telegram.
 #[tauri::command]
-pub async fn check_business(app: AppHandle) -> Result<BusinessCheck, TokenCheckError> {
+pub async fn check_business(app: AppHandle, retry: bool) -> Result<BusinessCheck, TokenCheckError> {
     let token = stored_token()?;
     let state = StateFile::in_app_data()?.load()?;
     if state.bot != Some(token.bot()) {
@@ -462,11 +466,14 @@ pub async fn check_business(app: AppHandle) -> Result<BusinessCheck, TokenCheckE
     if state.business.is_none()
         && let Some(engine) = app.try_state::<Engine>()
     {
-        let problem = engine.snapshot().borrow().problem;
         // A new connection comes only through the engine's reads: "No" would hide why.
-        if let Some(error) = problem.and_then(TokenCheckError::of_engine) {
-            // Reads again at once instead of after the engine's own wait.
-            engine.retry();
+        if let Some(error) = engine
+            .updates_problem()
+            .and_then(TokenCheckError::of_engine)
+        {
+            if retry {
+                engine.retry();
+            }
             return Err(error);
         }
     }

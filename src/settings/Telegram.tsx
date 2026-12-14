@@ -1,5 +1,5 @@
 import { ExternalLink, RotateCw, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button.tsx';
 import { Pill } from '@/components/ui/pill.tsx';
@@ -63,6 +63,8 @@ const FORGET_FAILURES: Record<TokenCheckError, string> = {
 /** The Telegram tab: the bot, its owner and token, and what Telegram lets the bot do. */
 export function Telegram() {
     const [attempt, setAttempt] = useState(0);
+    // Whether the next check is the user's "Check connection".
+    const clicked = useRef(false);
     const [found, setFound] = useState<Found | null>(null);
     const { granted } = useEmojiGrant();
     const [busy, setBusy] = useState(false);
@@ -72,13 +74,17 @@ export function Telegram() {
 
     useEffect(() => {
         let current = true;
-        void Promise.all([storedBot(), boundOwner(), checkBusiness()]).then(
-            ([bot, owner, business]) => {
-                if (current) {
-                    setFound({ attempt, bot, owner, business });
-                }
-            },
-        );
+        const retry = clicked.current;
+        clicked.current = false;
+        void Promise.all([
+            storedBot(),
+            boundOwner(),
+            checkBusiness(retry),
+        ]).then(([bot, owner, business]) => {
+            if (current) {
+                setFound({ attempt, bot, owner, business });
+            }
+        });
         return () => {
             current = false;
         };
@@ -207,6 +213,7 @@ export function Telegram() {
                 <Button
                     disabled={checking}
                     onClick={() => {
+                        clicked.current = true;
                         setAttempt((count) => count + 1);
                     }}
                 >
