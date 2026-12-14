@@ -341,6 +341,7 @@ fn status() -> Result<(), CliError> {
         owner,
         business,
         update_offset,
+        emoji_status_granted,
         original_bio,
         original_emoji_status,
         written_bio,
@@ -352,6 +353,7 @@ fn status() -> Result<(), CliError> {
     println!("owner:           {owner:?}");
     println!("business:        {business:?}");
     println!("update offset:   {update_offset:?}");
+    println!("emoji granted:   {emoji_status_granted}");
     println!("saved bio:       {original_bio:?}");
     println!("saved status:    {original_emoji_status:?}");
     println!("written bio:     {written_bio:?}");

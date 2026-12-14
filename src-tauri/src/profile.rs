@@ -286,10 +286,14 @@ pub async fn set_emoji_status(
     let previous = forget_written_emoji_status(file, state)?;
     let written = bot.set_user_emoji_status(owner, Some(status)).await;
     if refused(&written) {
+        let denied = written.as_ref().is_err_and(is_denial);
         let _ = commit(file, state, |s| {
             s.written_emoji_status = previous;
             if took_copy {
                 s.original_emoji_status = None;
+            }
+            if denied {
+                s.emoji_status_granted = false;
             }
         });
     }
@@ -848,6 +852,40 @@ mod tests {
         assert_eq!(state.original_emoji_status, None);
         assert_eq!(state.written_emoji_status, None);
         assert_eq!(file.load().unwrap().original_emoji_status, None);
+    }
+
+    #[tokio::test]
+    async fn denied_emoji_status_forgets_the_grant() {
+        let api = fake_api::serve(&[("setUserEmojiStatus", REFUSED)]);
+        let file = writable("status-denied-grant");
+        let mut state = State {
+            emoji_status_granted: true,
+            ..status_written()
+        };
+        assert!(
+            set_emoji_status(&api.bot, &file, &mut state, &app_status())
+                .await
+                .is_err()
+        );
+        assert!(!state.emoji_status_granted);
+        assert!(!file.load().unwrap().emoji_status_granted);
+    }
+
+    #[tokio::test]
+    async fn emoji_status_turned_down_for_a_passing_reason_keeps_the_grant() {
+        let limited = r#"{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":5}}"#;
+        let api = fake_api::serve(&[("setUserEmojiStatus", limited)]);
+        let file = writable("status-limited-grant");
+        let mut state = State {
+            emoji_status_granted: true,
+            ..status_written()
+        };
+        assert!(
+            set_emoji_status(&api.bot, &file, &mut state, &app_status())
+                .await
+                .is_err()
+        );
+        assert!(state.emoji_status_granted);
     }
 
     #[tokio::test]

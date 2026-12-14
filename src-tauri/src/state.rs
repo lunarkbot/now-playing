@@ -26,6 +26,9 @@ pub struct State {
     pub business: Option<BusinessLink>,
     /// The `getUpdates` offset: the id after the last update handled.
     pub update_offset: Option<i64>,
+    /// The owner allowed the bot to set their emoji status, and Telegram has not refused it
+    /// since.
+    pub emoji_status_granted: bool,
     /// Present while the app's text is in the bio: the bio to put back.
     pub original_bio: Option<OriginalBio>,
     /// Present while the app's emoji status is set: the status to put back.
@@ -41,14 +44,17 @@ pub struct State {
 impl State {
     /// Ties the state to `bot`. Another bot than before drops what belonged to the old one:
     /// the owner binding, the Business connection and the update offset, since update ids are
-    /// counted per bot. The user's own saved bio and status stay, to be restored. Returns
+    /// counted per bot, and the emoji status grant, which was given to the old bot. The user's
+    /// own saved bio and status stay, to be restored. Returns
     /// whether anything was dropped.
     pub fn use_bot(&mut self, bot: UserId) -> bool {
         if self.bot == Some(bot) {
             return false;
         }
-        let dropped =
-            self.owner.is_some() || self.business.is_some() || self.update_offset.is_some();
+        let dropped = self.owner.is_some()
+            || self.business.is_some()
+            || self.update_offset.is_some()
+            || self.emoji_status_granted;
         *self = Self {
             bot: Some(bot),
             original_bio: self.original_bio.take(),
@@ -274,6 +280,7 @@ mod tests {
                 is_enabled: true,
             }),
             update_offset: Some(101),
+            emoji_status_granted: true,
             original_bio: Some(OriginalBio { bio: None }),
             original_emoji_status: Some(OriginalEmojiStatus {
                 status: Some(EmojiStatus {
@@ -299,6 +306,7 @@ mod tests {
             (None, None)
         );
         assert_eq!(state.update_offset, None);
+        assert!(!state.emoji_status_granted);
         let kept = sample();
         assert_eq!(state.original_bio, kept.original_bio);
         assert_eq!(state.original_emoji_status, kept.original_emoji_status);

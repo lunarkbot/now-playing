@@ -10,6 +10,7 @@ use tauri::async_runtime;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 
+use crate::emoji_access;
 use crate::listening::{
     Change, EmojiPick, Listening, Pacer, Saved, Status, Wanted, Written, next_change, retry_delay,
     status,
@@ -275,8 +276,12 @@ async fn run(
                 core.follow_playback().await;
             }
             Some((batch, applied)) = updates.recv() => {
-                let saved = core.apply_updates(batch);
-                let _ = applied.send(saved);
+                let outcome = core.apply_updates(batch);
+                let _ = applied.send(outcome.saved);
+                if outcome.granted {
+                    core.acknowledge_grant().await;
+                    core.follow_playback().await;
+                }
             }
             _ = tick.tick() => core.follow_playback().await,
         }
@@ -287,6 +292,14 @@ async fn run(
             changed
         });
     }
+}
+
+/// What a batch of updates did.
+struct Applied {
+    /// The state was saved, so the batch may be confirmed to Telegram.
+    saved: bool,
+    /// The owner granted emoji status access in it.
+    granted: bool,
 }
 
 /// What the engine works with.
@@ -538,12 +551,15 @@ impl Core {
         }
     }
 
-    /// Applies a batch of updates and saves the state. Returns whether it was saved.
-    fn apply_updates(&mut self, batch: Vec<Update>) -> bool {
+    /// Applies a batch of updates and saves the state.
+    fn apply_updates(&mut self, batch: Vec<Update>) -> Applied {
         let mut link_changed = false;
+        let mut granted = false;
         for update in batch {
-            if let Some(Event::BusinessLinkChanged(_)) = updates::apply(&mut self.state, update) {
-                link_changed = true;
+            match updates::apply(&mut self.state, update) {
+                Some(Event::BusinessLinkChanged(_)) => link_changed = true,
+                Some(Event::EmojiStatusAccessGranted) => granted = true,
+                Some(Event::OwnerCandidate(_)) | None => {}
             }
         }
         let saved = self.file.save(&self.state);
@@ -554,7 +570,23 @@ impl Core {
             self.pacer.reset();
             self.write_problem = None;
         }
-        saved.is_ok()
+        if granted {
+            self.emoji_denied = false;
+        }
+        Applied {
+            saved: saved.is_ok(),
+            granted,
+        }
+    }
+
+    /// Thanks the owner for the emoji status grant and takes the Mini App button away.
+    async fn acknowledge_grant(&self) {
+        let Some(owner) = &self.state.owner else {
+            return;
+        };
+        if let Err(error) = emoji_access::acknowledge(&self.bot, owner.id).await {
+            eprintln!("could not thank the owner for the grant: {error}");
+        }
     }
 
     async fn restore(&mut self) {

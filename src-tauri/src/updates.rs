@@ -18,7 +18,8 @@ pub enum Event {
     /// The owner connected the bot, changed its rights or disconnected it. The new link
     /// is already in the state.
     BusinessLinkChanged(BusinessLink),
-    /// The owner allowed the bot to set their emoji status, in the Mini App.
+    /// The owner allowed the bot to set their emoji status, in the Mini App. The grant is
+    /// already in the state.
     EmojiStatusAccessGranted,
 }
 
@@ -35,8 +36,11 @@ pub fn apply(state: &mut State, update: Update) -> Option<Event> {
     };
 
     if let Some(message) = update.message {
-        return grants_emoji_status_access(&message, owner.id)
-            .then_some(Event::EmojiStatusAccessGranted);
+        if !grants_emoji_status_access(&message, owner.id) {
+            return None;
+        }
+        state.emoji_status_granted = true;
+        return Some(Event::EmojiStatusAccessGranted);
     }
 
     let connection = update.business_connection?;
@@ -279,6 +283,7 @@ mod tests {
             Some(Event::EmojiStatusAccessGranted)
         );
         assert_eq!(state.update_offset, Some(4));
+        assert!(state.emoji_status_granted);
     }
 
     #[test]
@@ -291,6 +296,7 @@ mod tests {
         ] {
             let mut state = bound();
             assert_eq!(apply(&mut state, update.clone()), None, "{update:?}");
+            assert!(!state.emoji_status_granted, "{update:?}");
         }
     }
 
@@ -299,6 +305,7 @@ mod tests {
         let mut state = State::default();
         let update = mini_app_answer(1, OWNER, ChatKind::Private, emoji_access::GRANTED);
         assert_eq!(apply(&mut state, update), None);
+        assert!(!state.emoji_status_granted);
     }
 }
 //endregion
