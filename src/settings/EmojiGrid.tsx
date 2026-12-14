@@ -11,8 +11,11 @@ import {
     loadAnimation,
     pictureUrl,
 } from './emojiFiles.ts';
+import type { EmojiPack } from './emojiPack.ts';
 import { isChosen, type Settings } from './settings.ts';
 import {
+    addEmoji,
+    addEmojiList,
     removeEmoji,
     setAllEmojiPicked,
     setEmojiPicked,
@@ -136,6 +139,7 @@ function EmojiPicture({ id, moves }: { id: string; moves: boolean }) {
             <img
                 src={pictureUrl(id)}
                 alt=""
+                loading="lazy"
                 draggable={false}
                 onLoad={() => {
                     setLoaded(id);
@@ -292,6 +296,84 @@ function LottiePlayer({
         };
     }, [id, data, onDrawn]);
     return <span ref={box} className="absolute inset-0 size-full" />;
+}
+
+/**
+ * A pack's emoji to take into the set: a tile is chosen while its emoji is in the set, and a
+ * click adds or removes it. Still, as a pack may hold a couple of hundred.
+ */
+export function EmojiPackView({
+    pack,
+    settings,
+    onClose,
+}: {
+    pack: EmojiPack;
+    settings: Settings;
+    onClose: () => void;
+}) {
+    const inSet = new Set(settings.emojiSet.map((emoji) => emoji.id));
+    const missing = pack.emoji.filter((id) => !inSet.has(id));
+    return (
+        <div className="flex flex-col gap-2">
+            <div className="flex h-8 items-center justify-between gap-2">
+                <div className="flex min-w-0 items-baseline gap-2">
+                    <span className="truncate font-medium">{pack.title}</span>
+                    <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                        {pack.emoji.length} emoji
+                    </span>
+                </div>
+                <div className="flex shrink-0 gap-1">
+                    <Button
+                        variant="ghost"
+                        disabled={missing.length === 0}
+                        onClick={() => {
+                            addEmojiList(missing);
+                        }}
+                    >
+                        Add all
+                    </Button>
+                    <Button
+                        variant="ghost"
+                        aria-label="Close the pack"
+                        title="Close"
+                        className="px-2"
+                        onClick={onClose}
+                    >
+                        <X />
+                    </Button>
+                </div>
+            </div>
+            {pack.emoji.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                    This pack has no emoji.
+                </p>
+            ) : (
+                <div
+                    role="group"
+                    aria-label={`Emoji of ${pack.title}`}
+                    className="flex max-h-[296px] flex-wrap gap-3 overflow-y-auto p-1.5"
+                >
+                    {pack.emoji.map((id) => (
+                        <EmojiTile
+                            key={id}
+                            id={id}
+                            label={`Add emoji ${id} to the set`}
+                            chosen={inSet.has(id)}
+                            moves={false}
+                            removable={false}
+                            onChosenChange={(on) => {
+                                if (on) {
+                                    void addEmoji(id);
+                                } else {
+                                    removeEmoji(id);
+                                }
+                            }}
+                        />
+                    ))}
+                </div>
+            )}
+        </div>
+    );
 }
 
 /** "Select all" and "Clear all", for the random modes. */

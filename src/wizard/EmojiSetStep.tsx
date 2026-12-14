@@ -1,11 +1,10 @@
 import { Plus } from 'lucide-react';
-import { useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button.tsx';
-import { sentence } from '@/lib/sentence.ts';
-import { EmojiGrid, PickAll } from '@/settings/EmojiGrid.tsx';
+import { EmojiGrid, EmojiPackView, PickAll } from '@/settings/EmojiGrid.tsx';
 import { isChosen, type Settings } from '@/settings/settings.ts';
-import { addEmoji, useSettings } from '@/settings/useSettings.ts';
+import { useEmojiAdder } from '@/settings/useEmojiAdder.ts';
+import { useSettings } from '@/settings/useSettings.ts';
 
 import { WizardPage } from './WizardPage.tsx';
 
@@ -53,7 +52,8 @@ export function EmojiSetStep({
             <div className="flex flex-col gap-4">
                 {settings === undefined || set.length === 0 ? (
                     <p className="text-muted-foreground">
-                        No emoji yet. Add one by its ID below.
+                        No emoji yet. Send custom emoji to your bot in Telegram,
+                        or add them below.
                     </p>
                 ) : (
                     <>
@@ -68,53 +68,31 @@ export function EmojiSetStep({
                         </div>
                     </>
                 )}
-                <AddEmoji />
+                <AddEmoji settings={settings} />
             </div>
         </WizardPage>
     );
 }
 
-/** "Add by emoji ID": the field above its button's row; a refused id is explained below. */
-function AddEmoji() {
-    const [draft, setDraft] = useState('');
-    const [refusal, setRefusal] = useState<string | null>(null);
-    // Counts edits and adds: an answer is shown only while nothing came after its add.
-    const latest = useRef(0);
-
-    const add = () => {
-        const sent = draft;
-        if (sent.trim() === '') {
-            return;
-        }
-        latest.current += 1;
-        const request = latest.current;
-        void addEmoji(sent).then((refused) => {
-            if (latest.current !== request) {
-                return;
-            }
-            setRefusal(refused === null ? null : sentence(refused));
-            if (refused === null) {
-                setDraft('');
-            }
-        });
-    };
-
+/**
+ * "Add by ID or pack link": the field above its button's row, a refusal explained below, and
+ * under them the pack a link opened.
+ */
+function AddEmoji({ settings }: { settings: Settings | undefined }) {
+    const { draft, refusal, pack, edit, add, closePack } = useEmojiAdder();
     return (
         <div className="flex flex-col gap-1.5">
             <div className="flex items-end gap-2">
                 <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                     <label htmlFor="emoji-id" className="font-medium">
-                        Add by emoji ID
+                        Add by ID or pack link
                     </label>
                     <input
                         id="emoji-id"
-                        placeholder="5368324170671202286"
-                        inputMode="numeric"
+                        placeholder="Emoji ID or pack link"
                         value={draft}
                         onChange={(event) => {
-                            latest.current += 1;
-                            setDraft(event.target.value);
-                            setRefusal(null);
+                            edit(event.target.value);
                         }}
                         onKeyDown={(event) => {
                             if (event.key === 'Enter') {
@@ -140,6 +118,15 @@ function AddEmoji() {
                 >
                     {refusal}
                 </span>
+            )}
+            {pack !== null && settings !== undefined && (
+                <div className="mt-2">
+                    <EmojiPackView
+                        pack={pack}
+                        settings={settings}
+                        onClose={closePack}
+                    />
+                </div>
             )}
         </div>
     );

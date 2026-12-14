@@ -1,14 +1,13 @@
 import { Info, Plus } from 'lucide-react';
-import { useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button.tsx';
-import { sentence } from '@/lib/sentence.ts';
 import { SegmentedControl } from '@/components/ui/segmented-control.tsx';
 
-import { EmojiGrid, PickAll } from './EmojiGrid.tsx';
+import { EmojiGrid, EmojiPackView, PickAll } from './EmojiGrid.tsx';
 import { Row, Section } from './layout.tsx';
 import { EMOJI_INTERVALS, type EmojiMode, type Settings } from './settings.ts';
-import { addEmoji, saveSettings } from './useSettings.ts';
+import { useEmojiAdder } from './useEmojiAdder.ts';
+import { saveSettings } from './useSettings.ts';
 
 const MODES: readonly { value: EmojiMode; label: string }[] = [
     { value: 'eachSession', label: 'Each session' },
@@ -83,7 +82,7 @@ export function EmojiStatus({ settings }: { settings: Settings }) {
                             <EmojiGrid settings={settings} removable />
                         </div>
                     )}
-                    <AddEmoji />
+                    <AddEmoji settings={settings} />
                 </div>
                 {(fixed || nonePicked) && (
                     <div className="flex items-start gap-2 px-0.5 text-xs text-muted-foreground">
@@ -100,70 +99,59 @@ export function EmojiStatus({ settings }: { settings: Settings }) {
     );
 }
 
-/** "Add by emoji ID": the field and its button; a refused id is explained under the label. */
-function AddEmoji() {
-    const [draft, setDraft] = useState('');
-    const [refusal, setRefusal] = useState<string | null>(null);
-    // Counts edits and adds: an answer is shown only while nothing came after its add.
-    const latest = useRef(0);
-
-    const add = () => {
-        const sent = draft;
-        if (sent.trim() === '') {
-            return;
-        }
-        latest.current += 1;
-        const request = latest.current;
-        void addEmoji(sent).then((refused) => {
-            if (latest.current !== request) {
-                return;
-            }
-            setRefusal(refused === null ? null : sentence(refused));
-            if (refused === null) {
-                setDraft('');
-            }
-        });
-    };
-
+/**
+ * "Add by ID or pack link": the field and its button, a refusal explained under the label,
+ * and below them the pack a link opened.
+ */
+function AddEmoji({ settings }: { settings: Settings }) {
+    const { draft, refusal, pack, edit, add, closePack } = useEmojiAdder();
     return (
-        <div className="flex items-center gap-4 border-t border-border px-[18px] py-[14px] first:border-t-0">
-            <div className="flex min-w-0 flex-1 flex-col gap-px">
-                <span className="font-medium">Add by emoji ID</span>
-                {refusal === null ? (
-                    <span className="text-xs text-muted-foreground">
-                        Paste the ID of any custom emoji from a sticker pack you
-                        can use.
-                    </span>
-                ) : (
-                    <span
-                        role="alert"
-                        className="text-xs text-error-subtle-foreground"
-                    >
-                        {refusal}
-                    </span>
-                )}
+        <>
+            <div className="flex items-center gap-4 border-t border-border px-[18px] py-[14px] first:border-t-0">
+                <div className="flex min-w-0 flex-1 flex-col gap-px">
+                    <span className="font-medium">Add by ID or pack link</span>
+                    {refusal === null ? (
+                        <span className="text-xs text-muted-foreground">
+                            Paste a custom emoji ID or an emoji pack link, or
+                            send custom emoji to your bot in Telegram.
+                        </span>
+                    ) : (
+                        <span
+                            role="alert"
+                            className="text-xs text-error-subtle-foreground"
+                        >
+                            {refusal}
+                        </span>
+                    )}
+                </div>
+                <input
+                    aria-label="Custom emoji ID or pack link"
+                    placeholder="Emoji ID or pack link"
+                    value={draft}
+                    onChange={(event) => {
+                        edit(event.target.value);
+                    }}
+                    onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                            add();
+                        }
+                    }}
+                    className="h-9 w-[200px] min-w-0 rounded-md border border-input bg-card px-3 font-mono text-foreground outline-none focus-visible:border-primary-line"
+                />
+                <Button disabled={draft.trim() === ''} onClick={add}>
+                    <Plus />
+                    Add
+                </Button>
             </div>
-            <input
-                aria-label="Custom emoji ID"
-                placeholder="5368324170671202286"
-                inputMode="numeric"
-                value={draft}
-                onChange={(event) => {
-                    latest.current += 1;
-                    setDraft(event.target.value);
-                    setRefusal(null);
-                }}
-                onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                        add();
-                    }
-                }}
-                className="h-9 w-[200px] min-w-0 rounded-md border border-input bg-card px-3 font-mono text-foreground outline-none focus-visible:border-primary-line"
-            />
-            <Button disabled={draft.trim() === ''} onClick={add}>
-                <Plus />
-                Add
-            </Button>
-        </div>
+            {pack !== null && (
+                <div className="border-t border-border px-[18px] py-[14px]">
+                    <EmojiPackView
+                        pack={pack}
+                        settings={settings}
+                        onClose={closePack}
+                    />
+                </div>
+            )}
+        </>
     );
 }
