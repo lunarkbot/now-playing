@@ -11,6 +11,16 @@ if (root === null) {
     );
 }
 
+// The browser's own menu is out of place in an app window; a text field keeps it for Paste.
+document.addEventListener('contextmenu', (event) => {
+    const { target } = event;
+    const inField =
+        target instanceof Element && target.closest('input, textarea') !== null;
+    if (!inField) {
+        event.preventDefault();
+    }
+});
+
 createRoot(root).render(
     <StrictMode>
         <App />

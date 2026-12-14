@@ -105,7 +105,7 @@ export function Flyout() {
     return (
         <div
             ref={root}
-            className="flyout-surface flex w-[360px] flex-col gap-3 p-4"
+            className="flyout-surface flex w-[360px] flex-col gap-3 p-4 select-none"
         >
             <header className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
