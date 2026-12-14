@@ -1,25 +1,14 @@
-import { Info, Plus, Smile, Trash2 } from 'lucide-react';
+import { Info, Plus } from 'lucide-react';
 import { useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button.tsx';
 import { sentence } from '@/lib/sentence.ts';
 import { SegmentedControl } from '@/components/ui/segmented-control.tsx';
-import { Switch } from '@/components/ui/switch.tsx';
 
+import { EmojiGrid, PickAll } from './EmojiGrid.tsx';
 import { Row, Section } from './layout.tsx';
-import {
-    EMOJI_INTERVALS,
-    type EmojiMode,
-    type SetEmoji,
-    type Settings,
-} from './settings.ts';
-import {
-    addEmoji,
-    removeEmoji,
-    saveSettings,
-    setEmojiPicked,
-    setFixedEmoji,
-} from './useSettings.ts';
+import { EMOJI_INTERVALS, type EmojiMode, type Settings } from './settings.ts';
+import { addEmoji, saveSettings } from './useSettings.ts';
 
 const MODES: readonly { value: EmojiMode; label: string }[] = [
     { value: 'eachSession', label: 'Each session' },
@@ -82,20 +71,18 @@ export function EmojiStatus({ settings }: { settings: Settings }) {
                 )}
             </Section>
             <section className="flex flex-col gap-2">
-                <h2 className="text-[14px] font-semibold">Emoji set</h2>
+                <div className="flex h-8 items-center justify-between">
+                    <h2 className="text-[14px] font-semibold">Emoji set</h2>
+                    {!fixed && settings.emojiSet.length > 0 && (
+                        <PickAll settings={settings} />
+                    )}
+                </div>
                 <div className="rounded-lg border border-border bg-card">
-                    {settings.emojiSet.map((emoji) => (
-                        <EmojiRow
-                            key={emoji.id}
-                            emoji={emoji}
-                            fixed={fixed}
-                            chosen={
-                                fixed
-                                    ? settings.fixedEmoji === emoji.id
-                                    : emoji.picked
-                            }
-                        />
-                    ))}
+                    {settings.emojiSet.length > 0 && (
+                        <div className="p-[18px]">
+                            <EmojiGrid settings={settings} removable />
+                        </div>
+                    )}
                     <AddEmoji />
                 </div>
                 {(fixed || nonePicked) && (
@@ -110,56 +97,6 @@ export function EmojiStatus({ settings }: { settings: Settings }) {
                 )}
             </section>
         </>
-    );
-}
-
-/** An emoji of the set: its id, whether the current mode uses it, and its remove action. */
-function EmojiRow({
-    emoji,
-    fixed,
-    chosen,
-}: {
-    emoji: SetEmoji;
-    fixed: boolean;
-    chosen: boolean;
-}) {
-    return (
-        <div className="flex items-center gap-4 border-t border-border px-[18px] py-[14px] first:border-t-0">
-            <span className="flex size-9 shrink-0 items-center justify-center rounded-[8px] bg-secondary text-primary-subtle-foreground">
-                <Smile className="size-[18px]" />
-            </span>
-            <span className="min-w-0 flex-1 truncate font-mono text-[13px]">
-                {emoji.id}
-            </span>
-            <div className="flex items-center gap-2.5">
-                <Switch
-                    label={
-                        fixed
-                            ? `Use emoji ${emoji.id}`
-                            : `Pick emoji ${emoji.id}`
-                    }
-                    checked={chosen}
-                    onCheckedChange={(on) => {
-                        if (fixed) {
-                            setFixedEmoji(emoji.id, on);
-                        } else {
-                            setEmojiPicked(emoji.id, on);
-                        }
-                    }}
-                />
-                <button
-                    type="button"
-                    aria-label={`Remove emoji ${emoji.id}`}
-                    title="Remove"
-                    onClick={() => {
-                        removeEmoji(emoji.id);
-                    }}
-                    className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                    <Trash2 className="size-4" />
-                </button>
-            </div>
-        </div>
     );
 }
 

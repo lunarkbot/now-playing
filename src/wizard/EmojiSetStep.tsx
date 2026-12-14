@@ -1,16 +1,11 @@
-import { Plus, Smile } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button.tsx';
-import { Switch } from '@/components/ui/switch.tsx';
 import { sentence } from '@/lib/sentence.ts';
-import type { Settings } from '@/settings/settings.ts';
-import {
-    addEmoji,
-    setEmojiPicked,
-    setFixedEmoji,
-    useSettings,
-} from '@/settings/useSettings.ts';
+import { EmojiGrid, PickAll } from '@/settings/EmojiGrid.tsx';
+import { isChosen, type Settings } from '@/settings/settings.ts';
+import { addEmoji, useSettings } from '@/settings/useSettings.ts';
 
 import { WizardPage } from './WizardPage.tsx';
 
@@ -29,7 +24,7 @@ function lead(settings: Settings | undefined): string {
     }
 }
 
-/** Step 5: the emoji set, as plain ids until tiles exist; in the fixed mode, the one emoji. */
+/** Step 5: the emoji set as tiles; in the fixed mode, the one emoji. */
 export function EmojiSetStep({
     onBack,
     onDone,
@@ -39,12 +34,11 @@ export function EmojiSetStep({
 }) {
     const settings = useSettings();
     const set = settings?.emojiSet ?? [];
-    const fixed = settings?.emojiMode === 'fixed';
-    const chosen = (id: string, picked: boolean) =>
-        fixed ? settings.fixedEmoji === id : picked;
-    const selected = set.filter((emoji) =>
-        chosen(emoji.id, emoji.picked),
-    ).length;
+    const selected =
+        settings === undefined
+            ? 0
+            : set.filter((emoji) => isChosen(settings, emoji.id, emoji.picked))
+                  .length;
 
     return (
         <WizardPage
@@ -57,45 +51,21 @@ export function EmojiSetStep({
             onBack={onBack}
         >
             <div className="flex flex-col gap-4">
-                {set.length === 0 ? (
+                {settings === undefined || set.length === 0 ? (
                     <p className="text-muted-foreground">
                         No emoji yet. Add one by its ID below.
                     </p>
                 ) : (
                     <>
-                        <div className="rounded-lg border border-border bg-card">
-                            {set.map((emoji) => (
-                                <div
-                                    key={emoji.id}
-                                    className="flex items-center gap-4 border-t border-border px-[18px] py-2.5 first:border-t-0"
-                                >
-                                    <span className="flex size-8 shrink-0 items-center justify-center rounded-[8px] bg-secondary text-primary-subtle-foreground">
-                                        <Smile className="size-4" />
-                                    </span>
-                                    <span className="min-w-0 flex-1 truncate font-mono text-[13px]">
-                                        {emoji.id}
-                                    </span>
-                                    <Switch
-                                        label={
-                                            fixed
-                                                ? `Use emoji ${emoji.id}`
-                                                : `Pick emoji ${emoji.id}`
-                                        }
-                                        checked={chosen(emoji.id, emoji.picked)}
-                                        onCheckedChange={(on) => {
-                                            if (fixed) {
-                                                setFixedEmoji(emoji.id, on);
-                                            } else {
-                                                setEmojiPicked(emoji.id, on);
-                                            }
-                                        }}
-                                    />
-                                </div>
-                            ))}
+                        <EmojiGrid settings={settings} removable={false} />
+                        <div className="flex h-8 items-center justify-between">
+                            <span className="text-xs text-muted-foreground tabular-nums">
+                                {selected} selected
+                            </span>
+                            {settings.emojiMode !== 'fixed' && (
+                                <PickAll settings={settings} />
+                            )}
                         </div>
-                        <span className="text-xs text-muted-foreground tabular-nums">
-                            {selected} selected
-                        </span>
                     </>
                 )}
                 <AddEmoji />

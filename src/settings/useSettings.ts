@@ -57,6 +57,11 @@ export function setEmojiPicked(id: string, picked: boolean): void {
     void keep(invoke('set_emoji_picked', { id, picked }));
 }
 
+/** Lets the random modes pick every emoji of the set, or none. */
+export function setAllEmojiPicked(picked: boolean): void {
+    void keep(invoke('set_all_emoji_picked', { picked }));
+}
+
 /** Makes the emoji `id` the fixed one, or, with `chosen` false, none. */
 export function setFixedEmoji(id: string, chosen: boolean): void {
     void keep(invoke('set_fixed_emoji', { id, chosen }));

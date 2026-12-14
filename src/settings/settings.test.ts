@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseSettings } from './settings.ts';
+import { isChosen, parseSettings, type Settings } from './settings.ts';
 
 /** The JSON `settings.rs` sends, as its serialization test pins it. */
 const SENT = {
@@ -58,5 +58,23 @@ describe('parseSettings', () => {
         ['fixed emoji missing', { ...SENT, fixedEmoji: undefined }],
     ])('refuses %s', (_, value) => {
         expect(parseSettings(value)).toBeInstanceOf(Error);
+    });
+});
+
+describe('isChosen', () => {
+    const settings = parseSettings(SENT);
+    if (settings instanceof Error) {
+        throw settings;
+    }
+
+    it('follows the picks in the random modes', () => {
+        expect(isChosen(settings, '5368324170671202286', true)).toBe(true);
+        expect(isChosen(settings, '111', false)).toBe(false);
+    });
+
+    it('follows only the fixed emoji in the fixed mode', () => {
+        const fixed: Settings = { ...settings, emojiMode: 'fixed' };
+        expect(isChosen(fixed, '5368324170671202286', true)).toBe(false);
+        expect(isChosen(fixed, '111', false)).toBe(true);
     });
 });
