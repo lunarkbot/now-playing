@@ -72,7 +72,9 @@ fn grants_emoji_status_access(message: &Message, owner: UserId) -> bool {
             .is_some_and(|answer| answer.data == emoji_access::GRANTED)
 }
 
-fn business_link(connection: BusinessConnection) -> BusinessLink {
+/// The link the app keeps of a Business connection.
+#[must_use]
+pub fn business_link(connection: BusinessConnection) -> BusinessLink {
     BusinessLink {
         connection_id: connection.id,
         can_edit_bio: connection.rights.is_some_and(|r| r.can_edit_bio),
@@ -143,7 +145,10 @@ mod tests {
             business_connection: Some(BusinessConnection {
                 id: format!("conn-{update_id}"),
                 user: user(from),
-                rights: can_edit_bio.map(|can_edit_bio| BusinessBotRights { can_edit_bio }),
+                rights: can_edit_bio.map(|can_edit_bio| BusinessBotRights {
+                    can_edit_bio,
+                    ..BusinessBotRights::default()
+                }),
                 is_enabled,
             }),
         }

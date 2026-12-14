@@ -5,7 +5,9 @@ use std::time::Duration;
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Serialize};
 
-use super::types::{ChatFullInfo, EmojiStatus, ReplyMarkup, Update, User, UserId};
+use super::types::{
+    BusinessConnection, ChatFullInfo, EmojiStatus, ReplyMarkup, Update, User, UserId,
+};
 use crate::token::BotToken;
 
 const API_ORIGIN: &str = "https://api.telegram.org";
@@ -130,6 +132,26 @@ impl Bot {
             chat_id: UserId,
         }
         self.call("getChat", &Params { chat_id: user }, REQUEST_TIMEOUT)
+            .await
+    }
+
+    /// The bot's Business connection `connection_id`, with the rights it holds now.
+    ///
+    /// # Errors
+    ///
+    /// A [`TelegramError`] if the call fails.
+    pub async fn get_business_connection(
+        &self,
+        connection_id: &str,
+    ) -> Result<BusinessConnection, TelegramError> {
+        #[derive(Serialize)]
+        struct Params<'a> {
+            business_connection_id: &'a str,
+        }
+        let params = Params {
+            business_connection_id: connection_id,
+        };
+        self.call("getBusinessConnection", &params, REQUEST_TIMEOUT)
             .await
     }
 

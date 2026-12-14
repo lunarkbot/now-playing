@@ -168,13 +168,50 @@ pub struct BusinessConnection {
     pub is_enabled: bool,
 }
 
-/// What a business bot may do on the account it is connected to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+/// What a business bot may do on the account it is connected to, as the Bot API lists it.
+// Telegram omits a right the bot does not hold instead of sending `false`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
 pub struct BusinessBotRights {
-    /// The bot may change the account's bio.
-    // Telegram omits a right the bot does not hold instead of sending `false`.
-    #[serde(default)]
+    /// May send and edit messages in chats with an incoming message in the last 24 hours.
+    pub can_reply: bool,
+    /// May mark incoming messages as read.
+    pub can_read_messages: bool,
+    /// May delete the messages it sent.
+    pub can_delete_sent_messages: bool,
+    /// May delete any message in the chats it manages.
+    pub can_delete_all_messages: bool,
+    /// May change the account's first and last name.
+    pub can_edit_name: bool,
+    /// May change the account's bio.
     pub can_edit_bio: bool,
+    /// May change the account's profile photo.
+    pub can_edit_profile_photo: bool,
+    /// May change the account's username.
+    pub can_edit_username: bool,
+    /// May change the account's gift privacy settings.
+    pub can_change_gift_settings: bool,
+    /// May see the account's gifts and Stars.
+    pub can_view_gifts_and_stars: bool,
+    /// May convert the account's gifts to Stars.
+    pub can_convert_gifts_to_stars: bool,
+    /// May transfer and upgrade the account's gifts.
+    pub can_transfer_and_upgrade_gifts: bool,
+    /// May transfer the account's Stars.
+    pub can_transfer_stars: bool,
+    /// May post, edit and delete stories for the account.
+    pub can_manage_stories: bool,
+}
+
+impl BusinessBotRights {
+    /// Whether the bot may act in the account's chats: reply, mark read or delete.
+    #[must_use]
+    pub fn reach_chats(&self) -> bool {
+        self.can_reply
+            || self.can_read_messages
+            || self.can_delete_sent_messages
+            || self.can_delete_all_messages
+    }
 }
 
 /// The parts of a `getChat` answer the app reads: the user's own bio and emoji status.
@@ -349,8 +386,54 @@ mod tests {
         assert!(connection.is_enabled);
         assert_eq!(
             connection.rights,
-            Some(BusinessBotRights { can_edit_bio: true })
+            Some(BusinessBotRights {
+                can_edit_bio: true,
+                can_read_messages: true,
+                ..BusinessBotRights::default()
+            })
         );
+    }
+
+    #[test]
+    fn every_right_parses() {
+        let rights: BusinessBotRights = parse(
+            r#"{"can_reply":true,"can_read_messages":true,"can_delete_sent_messages":true,
+                "can_delete_all_messages":true,"can_edit_name":true,"can_edit_bio":true,
+                "can_edit_profile_photo":true,"can_edit_username":true,
+                "can_change_gift_settings":true,"can_view_gifts_and_stars":true,
+                "can_convert_gifts_to_stars":true,"can_transfer_and_upgrade_gifts":true,
+                "can_transfer_stars":true,"can_manage_stories":true}"#,
+        );
+        assert!(rights.reach_chats());
+        assert!(rights.can_edit_bio && rights.can_manage_stories && rights.can_transfer_stars);
+    }
+
+    #[test]
+    fn each_message_right_reaches_chats() {
+        let only = [
+            BusinessBotRights {
+                can_reply: true,
+                ..BusinessBotRights::default()
+            },
+            BusinessBotRights {
+                can_read_messages: true,
+                ..BusinessBotRights::default()
+            },
+            BusinessBotRights {
+                can_delete_sent_messages: true,
+                ..BusinessBotRights::default()
+            },
+            BusinessBotRights {
+                can_delete_all_messages: true,
+                ..BusinessBotRights::default()
+            },
+        ];
+        assert!(only.iter().all(BusinessBotRights::reach_chats));
+        let bio_only = BusinessBotRights {
+            can_edit_bio: true,
+            ..BusinessBotRights::default()
+        };
+        assert!(!bio_only.reach_chats());
     }
 
     #[test]
@@ -362,7 +445,8 @@ mod tests {
         assert_eq!(
             connection.rights,
             Some(BusinessBotRights {
-                can_edit_bio: false
+                can_reply: true,
+                ..BusinessBotRights::default()
             })
         );
     }
