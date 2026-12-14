@@ -33,8 +33,22 @@ export const ALLOWED_HOSTS: ReadonlyMap<string, AllowedHost> = new Map([
     [
         'telegram.org',
         {
-            reason: "telegram-web-app.js, loaded by the Mini App inside Telegram's own client; Telegram updates it, so it is not vendored",
-            files: ['mini-app/index.html'],
+            reason: "telegram-web-app.js, loaded by the Mini App inside Telegram's own client; Telegram updates it, so it is not vendored. The privacy policy links Telegram's own",
+            files: ['mini-app/index.html', 'mini-app/privacy/index.html'],
+        },
+    ],
+    [
+        'docs.github.com',
+        {
+            reason: "A link in the privacy policy to GitHub's privacy statement, as GitHub Pages hosts the Mini App; nothing is loaded from it",
+            files: ['mini-app/privacy/index.html'],
+        },
+    ],
+    [
+        'lunarkbot.dev',
+        {
+            reason: "A link in the privacy policy to the developer's Impressum; nothing is loaded from it",
+            files: ['mini-app/privacy/index.html'],
         },
     ],
     [

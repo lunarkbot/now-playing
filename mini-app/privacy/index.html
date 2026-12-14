@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Privacy policy · Now Playing Status</title>
+    <link rel="stylesheet" href="../src/style.css" />
+  </head>
+
+  <body>
+    <main class="document">
+      <h1>Privacy policy</h1>
+      <p class="hint">Now Playing Status · last changed 14 December 2026</p>
+
+      <p>
+        Now Playing Status is a Windows app that shows the music playing on your
+        PC in your Telegram bio and emoji status, through a Telegram bot you
+        create and own. It has no server: it runs on your PC and talks to
+        Telegram directly. The developer receives none of your data.
+      </p>
+
+      <h2>What the app reads on your PC</h2>
+      <p>
+        Windows lists the apps that play media. The app reads their names, to
+        offer them in Settings › Sources; browsers are left out. From the apps
+        you allow (Spotify, unless you change it) it reads whether they play or
+        are paused, the title and the artist, and whether it is music or video.
+        It reads nothing else of any app.
+      </p>
+
+      <h2>What it sends, and where</h2>
+      <p>
+        Only to the Telegram Bot API (<code>api.telegram.org</code>), with your
+        bot's token:
+      </p>
+      <ul>
+        <li>
+          your bio, with what is playing, through your Telegram Business
+          connection, and your emoji status, if you allowed the bot to set it;
+        </li>
+        <li>
+          requests for your current bio and emoji status, so the app can put
+          your own back and leave alone what you change yourself;
+        </li>
+        <li>
+          your bot's messages to you: the button that opens the access page, and
+          short answers such as how many emoji joined your set;
+        </li>
+        <li>
+          requests for the pictures of your emoji and for emoji packs you add.
+        </li>
+      </ul>
+      <p>
+        Nothing goes to the developer or to anyone else: no analytics,
+        telemetry, crash reports or ads. “Open @bot” opens your bot's page on
+        <code>t.me</code> in your browser.
+      </p>
+
+      <h2>What it takes from Telegram</h2>
+      <p>
+        The app asks Telegram for the messages sent to your bot and for changes
+        to your Business connection; it does not ask for the messages of your
+        other chats. It uses only <code>/start</code> while you set it up (to
+        find you), custom emoji you send your bot (they join your set), your
+        answer on the access page, and the state and rights of the connection.
+        Other messages to your bot are passed over and not kept.
+      </p>
+
+      <h2>What it keeps on your PC</h2>
+      <ul>
+        <li>Your bot's token, in Windows Credential Manager.</li>
+        <li>
+          In its own folder: your settings (theme, bio prefix, players, emoji
+          set and mode); your bot's id, your Telegram user id and name, your
+          Business connection's id and rights, and whether you allowed the emoji
+          status; while it broadcasts, a copy of your own bio and emoji status
+          to put back and the text it last wrote; the pictures of your emoji.
+        </li>
+      </ul>
+      <p>None of it leaves your PC, except as described above.</p>
+
+      <h2>Removing your data</h2>
+      <ul>
+        <li>
+          Settings › Telegram › Forget token puts your own bio and emoji status
+          back, deletes the token from Credential Manager, and forgets your bot
+          and you.
+        </li>
+        <li>
+          Uninstalling the app from the Microsoft Store removes its folder. The
+          token stays in Credential Manager, so use Forget token first, or
+          delete <code>bot-token.dev.lunarkbot.now-playing</code> from the
+          Windows Credentials there.
+        </li>
+        <li>
+          In Telegram you can disconnect the bot in Settings › Telegram Business
+          › Chatbots, and delete the bot with BotFather.
+        </li>
+      </ul>
+
+      <h2>These pages</h2>
+      <p>
+        The access page, where you allow the bot to set your emoji status, and
+        this page are hosted on GitHub Pages. The access page loads Telegram's
+        own script from <code>telegram.org</code> and passes your answer to your
+        bot through Telegram. Neither page sets cookies or runs analytics;
+        Telegram's script keeps the access page's launch parameters and theme in
+        the browser's session storage, as it does for every Telegram Mini App.
+        GitHub, as the host, processes the IP addresses of visitors: see
+        <a
+          href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement"
+          >GitHub's privacy statement</a
+        >.
+      </p>
+
+      <h2>Telegram</h2>
+      <p>
+        What you keep in Telegram is governed by
+        <a href="https://telegram.org/privacy">Telegram's privacy policy</a>.
+        Now Playing Status is not affiliated with Telegram.
+      </p>
+
+      <h2>Who is responsible</h2>
+      <p>
+        The developer of Now Playing Status, named with contact details in the
+        <a href="https://lunarkbot.dev/en/impressum/">Impressum</a>.
+      </p>
+    </main>
+  </body>
+</html>

@@ -16,8 +16,9 @@ const TEST_FILE = /\.test\.tsx?$/;
 const isFrontendSource = (path: string) =>
     /^(?:mini-app\/)?src\/.*\.tsx?$/.test(path) && !TEST_FILE.test(path);
 
-/** Shipped HTML: the app's window and the Mini App's page. */
-const isHtmlPage = (path: string) => /^(?:mini-app\/)?index\.html$/.test(path);
+/** Shipped HTML: the app's window and the Mini App's pages. */
+const isHtmlPage = (path: string) =>
+    /^(?:mini-app\/(?:[\w-]+\/)*)?index\.html$/.test(path);
 
 /** Shipped CSS: styles of the app and of the Mini App. */
 const isStyleSheet = (path: string) =>
