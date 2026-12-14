@@ -160,8 +160,8 @@
   /* Over Acrylic the blocks let the desktop through too: solid ones stand out over a light
      one. Without Acrylic they keep their solid colors. */
   html:not(.no-native-backdrop) .flyout-surface {
-    --well: rgb(255 255 255 / 0.6);
-    --card: rgb(255 255 255 / 0.6);
+    --well: rgb(255 255 255 / 0.55);
+    --card: rgb(255 255 255 / 0.55);
     --secondary: rgb(0 0 0 / 0.045);
     --border: rgb(0 0 0 / 0.09);
     --primary-subtle: rgb(132 204 22 / 0.18);
@@ -169,8 +169,8 @@
   }
 
   html.dark:not(.no-native-backdrop) .flyout-surface {
-    --well: rgb(24 24 24 / 0.6);
-    --card: rgb(24 24 24 / 0.6);
+    --well: rgb(24 24 24 / 0.55);
+    --card: rgb(24 24 24 / 0.55);
     --secondary: rgb(255 255 255 / 0.06);
     --border: rgb(255 255 255 / 0.08);
     --primary-subtle: rgb(163 230 53 / 0.14);
