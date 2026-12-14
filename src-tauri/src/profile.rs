@@ -17,6 +17,9 @@ pub const BIO_LIMIT: usize = 140;
 /// An emoji status that expires sooner than this is not worth restoring.
 const RESTORE_MARGIN_SECS: i64 = 60;
 
+/// Telegram's code for a rate limit, which may come without the wait it asks for.
+const TOO_MANY_REQUESTS: i32 = 429;
+
 /// How far Telegram's clock may run ahead of ours: the app's emoji status missing this close
 /// to its expiry has expired, not been cleared by hand.
 const EXPIRY_SLACK_SECS: i64 = 30;
@@ -326,8 +329,8 @@ fn forget_written_emoji_status(
 ///
 /// # Errors
 ///
-/// The first [`ProfileError`] met; a copy that could not be restored stays saved for the
-/// next attempt.
+/// A [`ProfileError`] of either: one that [`may_pass`] before one that may not, else the
+/// bio's. A copy that could not be restored stays saved for the next attempt.
 pub async fn restore(
     bot: &Bot,
     file: &StateFile,
@@ -335,10 +338,14 @@ pub async fn restore(
 ) -> Result<Restored, ProfileError> {
     let bio = restore_bio(bot, file, state).await;
     let emoji_status = restore_emoji_status(bot, file, state).await;
-    Ok(Restored {
-        bio: bio?,
-        emoji_status: emoji_status?,
-    })
+    match (bio, emoji_status) {
+        (Ok(bio), Ok(emoji_status)) => Ok(Restored { bio, emoji_status }),
+        // Whether trying again is worth it hangs on the error given.
+        (Err(bio), Err(emoji_status)) if !may_pass(&bio) && may_pass(&emoji_status) => {
+            Err(emoji_status)
+        }
+        (Err(error), _) | (_, Err(error)) => Err(error),
+    }
 }
 
 async fn restore_bio(bot: &Bot, file: &StateFile, state: &mut State) -> Result<bool, ProfileError> {
@@ -414,7 +421,7 @@ pub fn may_pass(error: &ProfileError) -> bool {
     match error {
         ProfileError::Telegram(TelegramError::Api {
             code, retry_after, ..
-        }) => retry_after.is_some() || *code >= 500,
+        }) => retry_after.is_some() || *code == TOO_MANY_REQUESTS || *code >= 500,
         ProfileError::Telegram(error) => Problem::of_telegram(error) == Problem::Offline,
         ProfileError::State(_) => true,
         ProfileError::NoOwner
@@ -897,11 +904,35 @@ mod tests {
             })
         };
         assert!(may_pass(&api(429, Some(5))));
+        assert!(may_pass(&api(429, None)));
         assert!(may_pass(&api(502, None)));
         assert!(!may_pass(&api(401, None)));
         assert!(!may_pass(&api(403, None)));
         assert!(!may_pass(&ProfileError::NoBusinessLink));
         assert!(!may_pass(&ProfileError::NoBioRight));
+    }
+
+    #[tokio::test]
+    async fn restore_gives_the_failure_that_may_pass() {
+        let busy = r#"{"ok":false,"error_code":502,"description":"Bad Gateway"}"#;
+        let api = fake_api::serve(&[("setUserEmojiStatus", busy)]);
+        let file = writable("restore-passing");
+        let mut state = State {
+            business: Some(BusinessLink {
+                connection_id: "conn".to_owned(),
+                can_edit_bio: true,
+                is_enabled: false,
+            }),
+            ..State {
+                original_bio: written().original_bio,
+                ..status_written()
+            }
+        };
+        let result = restore(&api.bot, &file, &mut state).await;
+        assert!(
+            result.as_ref().is_err_and(may_pass),
+            "a lasting bio failure hid one that may pass: {result:?}"
+        );
     }
 
     #[tokio::test]
