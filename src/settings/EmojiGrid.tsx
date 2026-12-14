@@ -114,26 +114,22 @@ function EmojiTile({
 }
 
 /** The emoji's picture, served by Rust; the stand-in shows until it loads, or if it cannot. */
-export function EmojiPicture({
-    id,
-    size = 'size-9',
-}: {
-    id: string;
-    size?: string;
-}) {
-    const [shown, setShown] = useState(false);
+function EmojiPicture({ id }: { id: string }) {
+    // The id whose picture loaded: another id shows the stand-in until its own picture does.
+    const [loaded, setLoaded] = useState<string | null>(null);
+    const shown = loaded === id;
     return (
-        <span className={cn('relative flex items-center justify-center', size)}>
+        <span className="relative flex size-9 items-center justify-center">
             {!shown && <Smile className="size-1/2" />}
             <img
                 src={convertFileSrc(id, PICTURES)}
                 alt=""
                 draggable={false}
                 onLoad={() => {
-                    setShown(true);
+                    setLoaded(id);
                 }}
                 onError={() => {
-                    setShown(false);
+                    setLoaded(null);
                 }}
                 className={cn(
                     'absolute inset-0 size-full',
