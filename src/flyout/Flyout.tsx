@@ -14,12 +14,13 @@ import {
 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 
-import { AppMark, Bars } from '@/components/AppGlyph.tsx';
+import { AppMark } from '@/components/AppGlyph.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import { Pill } from '@/components/ui/pill.tsx';
 import { cn } from '@/lib/utils.ts';
 
 import { copyText } from './copyText.ts';
+import { PlayingBars } from './PlayingBars.tsx';
 import type {
     Player,
     Problem,
@@ -245,7 +246,11 @@ function TrackCard({
     return (
         <section className="flex flex-col gap-2.5 rounded-[8px] border border-border bg-well p-3">
             <div className="flex items-center gap-2">
-                <TrackSummary track={track} dimmed={bio === null} />
+                <TrackSummary
+                    track={track}
+                    dimmed={bio === null}
+                    live={bio !== null && track.playing}
+                />
                 <CopyButton text={copyText(track)} />
             </div>
             {bio !== null && <BioPreview bio={bio} />}
@@ -334,9 +339,12 @@ function CopyButton({ text }: { text: string }) {
 function TrackSummary({
     track,
     dimmed,
+    live,
 }: {
     track: ShownTrack;
     dimmed: boolean;
+    /** Broadcast and playing: the bars move. */
+    live: boolean;
 }) {
     return (
         <div
@@ -345,8 +353,8 @@ function TrackSummary({
                 dimmed && 'opacity-55',
             )}
         >
-            <div className="flex size-[52px] shrink-0 items-center justify-center rounded-[8px] bg-secondary text-primary-subtle-foreground">
-                <Bars size={26} />
+            <div className="flex size-[52px] shrink-0 items-center justify-center rounded-[8px] bg-secondary">
+                <PlayingBars live={live} size={26} />
             </div>
             <div className="flex min-w-0 flex-1 flex-col gap-px">
                 <span className="truncate text-[14px] font-semibold">
