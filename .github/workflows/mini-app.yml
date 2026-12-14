@@ -33,8 +33,9 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # The page's own tests and the repository invariants, host budget included.
-      - run: pnpm exec vitest run mini-app tools
+      # The page's own tests and the repository invariants, host budget included. Not the rest
+      # of tools/: the license notices need Cargo, which this Linux job does not set up.
+      - run: pnpm exec vitest run mini-app tools/invariants
       - run: pnpm run mini-app:build
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
