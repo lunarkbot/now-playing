@@ -21,6 +21,8 @@ export interface ShownTrack {
     /** Empty when the player reports none. */
     readonly artist: string;
     readonly player: string;
+    /** Its player plays it now; the broadcast track stays shown a while after it stopped. */
+    readonly playing: boolean;
 }
 
 /** The app's emoji status and when it expires unless set again. */
@@ -74,15 +76,18 @@ function parseTrack(value: unknown): ShownTrack | null | Error {
     if (!isRecord(value)) {
         return new Error('track is neither an object nor null');
     }
-    const { title, artist, player } = value;
+    const { title, artist, player, playing } = value;
     if (
         typeof title !== 'string' ||
         typeof artist !== 'string' ||
-        typeof player !== 'string'
+        typeof player !== 'string' ||
+        typeof playing !== 'boolean'
     ) {
-        return new Error('track needs string title, artist and player');
+        return new Error(
+            'track needs string title, artist and player, and boolean playing',
+        );
     }
-    return { title, artist, player };
+    return { title, artist, player, playing };
 }
 
 function parseEmojiStatus(value: unknown): ShownEmojiStatus | null | Error {

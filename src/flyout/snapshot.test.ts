@@ -8,7 +8,12 @@ const SENT = {
     paused: false,
     restored: false,
     problem: null,
-    track: { title: 'Midnight City', artist: 'M83', player: 'Spotify' },
+    track: {
+        title: 'Midnight City',
+        artist: 'M83',
+        player: 'Spotify',
+        playing: true,
+    },
     bio: '🎧 M83 — Midnight City',
     emojiStatus: {
         customEmojiId: '5368324170671202286',
@@ -59,7 +64,11 @@ describe('parseSnapshot', () => {
         ['needsSetup missing', { ...SENT, needsSetup: undefined }],
         [
             'a track missing its player',
-            { ...SENT, track: { title: 'A', artist: 'B' } },
+            { ...SENT, track: { title: 'A', artist: 'B', playing: true } },
+        ],
+        [
+            'a track without playing',
+            { ...SENT, track: { title: 'A', artist: 'B', player: 'C' } },
         ],
         ['a numeric bio', { ...SENT, bio: 22 }],
         ['emoji status missing', { ...SENT, emojiStatus: undefined }],

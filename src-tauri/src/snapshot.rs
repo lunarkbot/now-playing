@@ -53,6 +53,9 @@ pub struct ShownTrack {
     pub artist: String,
     /// The player's name.
     pub player: String,
+    /// Its player plays it now. The broadcast track stays shown for a while after its player
+    /// paused or stopped, so this comes from the sessions read last, not the broadcast.
+    pub playing: bool,
 }
 
 /// An allowed player and what it is doing.
@@ -158,6 +161,11 @@ impl Snapshot {
                 title: session.track.title.clone(),
                 artist: session.track.artist.clone(),
                 player: name_of(&session.app_id),
+                playing: sessions.iter().any(|live| {
+                    live.status == PlaybackStatus::Playing
+                        && live.app_id.eq_ignore_ascii_case(&session.app_id)
+                        && live.track == session.track
+                }),
             }),
             bio: broadcast.map(|b| b.bio.to_owned()),
             emoji_status: broadcast.and_then(|b| b.emoji_status).and_then(|status| {
@@ -293,6 +301,7 @@ mod tests {
                 title: "Midnight City".to_owned(),
                 artist: "M83".to_owned(),
                 player: "Spotify".to_owned(),
+                playing: true,
             })
         );
         assert_eq!(snapshot.bio.as_deref(), Some("🎧 M83 — Midnight City"));
@@ -387,9 +396,53 @@ mod tests {
             Some(broadcast),
         );
         assert_eq!(
-            snapshot.track.map(|track| (track.title, track.player)),
-            Some(("Midnight City".to_owned(), "Spotify".to_owned()))
+            snapshot
+                .track
+                .map(|track| (track.title, track.player, track.playing)),
+            Some(("Midnight City".to_owned(), "Spotify".to_owned(), false))
         );
+    }
+
+    #[test]
+    fn broadcast_track_is_not_playing_once_its_player_paused() {
+        let broadcast_from = session("Spotify.exe", PlaybackStatus::Playing, "Midnight City");
+        let live = [session(
+            "SPOTIFY.EXE",
+            PlaybackStatus::Paused,
+            "Midnight City",
+        )];
+        let broadcast = Broadcast {
+            session: &broadcast_from,
+            bio: "🎧 M83 — Midnight City",
+            emoji_status: None,
+        };
+        let snapshot = Snapshot::new(
+            condition(Status::Broadcasting),
+            &[],
+            &live,
+            None,
+            Some(broadcast),
+        );
+        assert_eq!(snapshot.track.map(|track| track.playing), Some(false));
+    }
+
+    #[test]
+    fn broadcast_track_is_not_playing_once_its_player_moved_on() {
+        let broadcast_from = session("Spotify.exe", PlaybackStatus::Playing, "Midnight City");
+        let live = [session("Spotify.exe", PlaybackStatus::Playing, "Next song")];
+        let broadcast = Broadcast {
+            session: &broadcast_from,
+            bio: "🎧 M83 — Midnight City",
+            emoji_status: None,
+        };
+        let snapshot = Snapshot::new(
+            condition(Status::Broadcasting),
+            &[],
+            &live,
+            None,
+            Some(broadcast),
+        );
+        assert_eq!(snapshot.track.map(|track| track.playing), Some(false));
     }
 
     #[test]
@@ -464,7 +517,12 @@ mod tests {
                 "paused": true,
                 "restored": true,
                 "problem": null,
-                "track": { "title": "Song", "artist": "M83", "player": "Spotify" },
+                "track": {
+                    "title": "Song",
+                    "artist": "M83",
+                    "player": "Spotify",
+                    "playing": false,
+                },
                 "bio": null,
                 "emojiStatus": null,
                 "players": [{ "name": "Spotify", "state": "paused" }],
