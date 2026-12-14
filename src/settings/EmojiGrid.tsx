@@ -116,7 +116,7 @@ function EmojiTile({
                     onClick={() => {
                         removeEmoji(id);
                     }}
-                    className="absolute -top-1.5 -left-1.5 flex size-[18px] items-center justify-center rounded-full border border-border bg-card text-muted-foreground opacity-0 outline-none group-focus-within:opacity-100 group-hover:opacity-100 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                    className="absolute -top-1.5 -left-1.5 flex size-[18px] items-center justify-center rounded-full border border-border bg-card text-muted-foreground opacity-0 outline-none group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                 >
                     <X className="size-2.5" strokeWidth={3} />
                 </button>
