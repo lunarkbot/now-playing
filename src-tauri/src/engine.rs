@@ -535,6 +535,9 @@ struct Core {
     settings: Settings,
     /// The emoji of the session's emoji status.
     emoji_pick: EmojiPick,
+    /// When that emoji was picked, in Unix seconds: taken once, so the time shown for the
+    /// next pick holds still from one snapshot to the next.
+    emoji_picked_at: i64,
     /// Telegram denied the bot the emoji status: the session goes on with the bio alone.
     emoji_denied: bool,
     pacer: Pacer,
@@ -578,6 +581,7 @@ impl Core {
             asleep_since: None,
             settings: Settings::default(),
             emoji_pick: EmojiPick::default(),
+            emoji_picked_at: 0,
             emoji_denied: false,
             pacer: Pacer::default(),
             written: Written::default(),
@@ -691,18 +695,24 @@ impl Core {
         self.settle(result.map(drop));
     }
 
-    /// Picks the session's emoji, or none between sessions; a new session may try an emoji
-    /// status Telegram denied the last one.
-    /// When another emoji is picked, in Unix seconds: in Every N minutes, from two or more.
+    /// When another emoji is picked, in Unix seconds: in Every N minutes, from two or more,
+    /// once the emoji picked is the one set.
     fn next_emoji_at(&self) -> Option<i64> {
-        let next = self.emoji_pick.next_pick(self.settings.emoji_repick())?;
-        if self.settings.emoji_pool().len() < 2 {
+        let repick = self.settings.emoji_repick()?;
+        let picked = self.emoji_pick.emoji()?;
+        let set = self
+            .written
+            .emoji_status()
+            .map(|status| &status.custom_emoji_id);
+        if set != Some(picked) || self.settings.emoji_pool().len() < 2 {
             return None;
         }
-        let left = next.saturating_duration_since(Instant::now()).as_secs();
-        Some(unix_now().saturating_add(i64::try_from(left).unwrap_or(i64::MAX)))
+        let every = i64::try_from(repick.as_secs()).unwrap_or(i64::MAX);
+        Some(self.emoji_picked_at.saturating_add(every))
     }
 
+    /// Picks the session's emoji, or none between sessions; a new session may try an emoji
+    /// status Telegram denied the last one.
     fn pick_emoji(&mut self, now: Instant) {
         let in_session = self.wanted_bio().is_some();
         if !in_session {
@@ -713,13 +723,16 @@ impl Core {
         } else {
             self.settings.emoji_pool()
         };
-        self.emoji_pick.follow(
+        let picked = self.emoji_pick.follow(
             in_session,
             &pool,
             self.settings.emoji_repick(),
             now,
             random(),
         );
+        if picked {
+            self.emoji_picked_at = unix_now();
+        }
     }
 
     /// Between changes, reads the bio as often as the user picked, to notice a hand edit
