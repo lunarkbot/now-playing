@@ -168,7 +168,7 @@ pub struct BusinessConnection {
     pub is_enabled: bool,
 }
 
-/// What a business bot may do on the account it is connected to, as the Bot API lists it.
+/// The rights of a business bot that the app reads: the bio and the four message rights.
 // Telegram omits a right the bot does not hold instead of sending `false`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -181,26 +181,8 @@ pub struct BusinessBotRights {
     pub can_delete_sent_messages: bool,
     /// May delete any message in the chats it manages.
     pub can_delete_all_messages: bool,
-    /// May change the account's first and last name.
-    pub can_edit_name: bool,
     /// May change the account's bio.
     pub can_edit_bio: bool,
-    /// May change the account's profile photo.
-    pub can_edit_profile_photo: bool,
-    /// May change the account's username.
-    pub can_edit_username: bool,
-    /// May change the account's gift privacy settings.
-    pub can_change_gift_settings: bool,
-    /// May see the account's gifts and Stars.
-    pub can_view_gifts_and_stars: bool,
-    /// May convert the account's gifts to Stars.
-    pub can_convert_gifts_to_stars: bool,
-    /// May transfer and upgrade the account's gifts.
-    pub can_transfer_and_upgrade_gifts: bool,
-    /// May transfer the account's Stars.
-    pub can_transfer_stars: bool,
-    /// May post, edit and delete stories for the account.
-    pub can_manage_stories: bool,
 }
 
 impl BusinessBotRights {
@@ -395,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn every_right_parses() {
+    fn the_rights_read_parse_among_the_others() {
         let rights: BusinessBotRights = parse(
             r#"{"can_reply":true,"can_read_messages":true,"can_delete_sent_messages":true,
                 "can_delete_all_messages":true,"can_edit_name":true,"can_edit_bio":true,
@@ -405,7 +387,7 @@ mod tests {
                 "can_transfer_stars":true,"can_manage_stories":true}"#,
         );
         assert!(rights.reach_chats());
-        assert!(rights.can_edit_bio && rights.can_manage_stories && rights.can_transfer_stars);
+        assert!(rights.can_edit_bio);
     }
 
     #[test]
