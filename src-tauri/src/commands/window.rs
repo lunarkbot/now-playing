@@ -16,6 +16,16 @@ pub fn apply_window_backdrop(window: WebviewWindow, dark: bool) -> bool {
     }
 }
 
+/// Closes the calling window.
+///
+/// # Errors
+///
+/// A [`tauri::Error`] if the window cannot be closed.
+#[tauri::command]
+pub fn close_window(window: WebviewWindow) -> tauri::Result<()> {
+    window.close()
+}
+
 /// Shows the calling window once its page has set its backdrop. The flyout is left alone:
 /// the tray icon shows it.
 ///

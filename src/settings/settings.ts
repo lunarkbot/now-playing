@@ -173,3 +173,12 @@ function parsePlayers(value: unknown): KnownPlayer[] | Error {
     }
     return players;
 }
+
+/** Whether the emoji `id` is in use: the fixed one in the fixed mode, else a picked one. */
+export function isChosen(
+    settings: Settings,
+    id: string,
+    picked: boolean,
+): boolean {
+    return settings.emojiMode === 'fixed' ? settings.fixedEmoji === id : picked;
+}

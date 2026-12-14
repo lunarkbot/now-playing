@@ -6,8 +6,9 @@ import { SettingsWindow } from './settings/SettingsWindow.tsx';
 import { useSettings } from './settings/useSettings.ts';
 import { useColorScheme } from './theme/useColorScheme.ts';
 import { useWindowBackdrop } from './theme/useWindowBackdrop.ts';
+import { Wizard } from './wizard/Wizard.tsx';
 
-/** The label of the window this page runs in, as `flyout.rs` and `settings_window.rs` name them. */
+/** The label of the window this page runs in, as `flyout.rs` and `app_windows.rs` name them. */
 const WINDOW = getCurrentWindow().label;
 
 /** The root view: waits for the settings, which hold the theme, before drawing anything. */
@@ -18,9 +19,12 @@ export function App() {
 
 function Window({ settings }: { settings: Settings }) {
     useWindowBackdrop(useColorScheme(settings.theme));
-    return WINDOW === 'flyout' ? (
-        <Flyout />
-    ) : (
-        <SettingsWindow settings={settings} />
-    );
+    switch (WINDOW) {
+        case 'flyout':
+            return <Flyout />;
+        case 'wizard':
+            return <Wizard />;
+        default:
+            return <SettingsWindow settings={settings} />;
+    }
 }

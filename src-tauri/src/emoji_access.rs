@@ -39,7 +39,7 @@ pub async fn request(bot: &Bot, owner: UserId) -> Result<(), TelegramError> {
         resize_keyboard: true,
         one_time_keyboard: true,
     });
-    bot.send_message(owner, REQUEST, &keyboard).await
+    bot.send_message(owner, REQUEST, Some(&keyboard)).await
 }
 
 /// Thanks the owner for the grant and takes the button away.
@@ -48,7 +48,7 @@ pub async fn request(bot: &Bot, owner: UserId) -> Result<(), TelegramError> {
 ///
 /// A [`TelegramError`] if the message cannot be sent.
 pub async fn acknowledge(bot: &Bot, owner: UserId) -> Result<(), TelegramError> {
-    bot.send_message(owner, ACKNOWLEDGEMENT, &ReplyMarkup::Remove)
+    bot.send_message(owner, ACKNOWLEDGEMENT, Some(&ReplyMarkup::Remove))
         .await
 }
 

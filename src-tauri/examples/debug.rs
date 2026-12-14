@@ -272,6 +272,10 @@ async fn bind() -> Result<(), CliError> {
                 Some(Event::EmojiStatusAccessGranted) => {
                     println!("Emoji status access granted.");
                 }
+                Some(Event::EmojiSent(ids)) => {
+                    let ids: Vec<&str> = ids.iter().map(|id| id.as_str()).collect();
+                    println!("The owner sent custom emoji {}.", ids.join(", "));
+                }
                 None => {}
             }
         }
@@ -341,10 +345,12 @@ fn status() -> Result<(), CliError> {
         owner,
         business,
         update_offset,
+        emoji_status_granted,
         original_bio,
         original_emoji_status,
         written_bio,
         written_emoji_status,
+        copies_of,
     } = file.load()?;
     println!("state file:      {}", file.path().display());
     println!("token stored:    {}", BotToken::load()?.is_some());
@@ -352,10 +358,12 @@ fn status() -> Result<(), CliError> {
     println!("owner:           {owner:?}");
     println!("business:        {business:?}");
     println!("update offset:   {update_offset:?}");
+    println!("emoji granted:   {emoji_status_granted}");
     println!("saved bio:       {original_bio:?}");
     println!("saved status:    {original_emoji_status:?}");
     println!("written bio:     {written_bio:?}");
     println!("written status:  {written_emoji_status:?}");
+    println!("copies of:       {copies_of:?}");
     Ok(())
 }
 

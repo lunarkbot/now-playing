@@ -2,8 +2,11 @@
 
 use tauri::{AppHandle, Emitter, Manager, State, async_runtime};
 
+use crate::app_windows;
+use crate::emoji_packs::{self, EmojiPack, PackError};
 use crate::settings::{Settings, SettingsError, SettingsPatch, SettingsStore};
-use crate::settings_window;
+use crate::telegram::{Bot, CustomEmojiId};
+use crate::token::BotToken;
 
 /// The event that carries the settings to every window once they change.
 const SETTINGS_EVENT: &str = "settings";
@@ -60,6 +63,35 @@ pub async fn add_emoji(app: AppHandle, id: String) -> Result<Settings, SettingsE
     store(&app)?.add_emoji(&id)
 }
 
+/// Adds the custom emoji of `ids` the set lacks; returns the settings as kept.
+///
+/// # Errors
+///
+/// A [`SettingsError`] if one of `ids` is not a custom emoji id, which adds none, or the
+/// settings cannot be saved.
+#[tauri::command]
+pub async fn add_emoji_list(app: AppHandle, ids: Vec<String>) -> Result<Settings, SettingsError> {
+    let ids = ids
+        .iter()
+        .map(|id| CustomEmojiId::parse(id))
+        .collect::<Result<Vec<_>, _>>()?;
+    store(&app)?
+        .add_emoji_ids(&ids)
+        .map(|(settings, _)| settings)
+}
+
+/// The custom emoji pack `link` points at, asked of Telegram; the link itself is not opened.
+///
+/// # Errors
+///
+/// A [`PackError`] if `link` is no pack link, or the pack cannot be had.
+#[tauri::command]
+pub async fn find_emoji_pack(link: String) -> Result<EmojiPack, PackError> {
+    let name = emoji_packs::pack_name(&link)?;
+    let token = BotToken::load()?.ok_or(PackError::NoBot)?;
+    emoji_packs::find(&Bot::new(&token)?, name).await
+}
+
 /// Lets the random modes pick the emoji `id`, or not; returns the settings as kept.
 ///
 /// # Errors
@@ -72,6 +104,16 @@ pub async fn set_emoji_picked(
     picked: bool,
 ) -> Result<Settings, SettingsError> {
     store(&app)?.set_emoji_picked(&id, picked)
+}
+
+/// Lets the random modes pick every emoji of the set, or none; returns the settings as kept.
+///
+/// # Errors
+///
+/// A [`SettingsError`] if the settings cannot be saved.
+#[tauri::command]
+pub async fn set_all_emoji_picked(app: AppHandle, picked: bool) -> Result<Settings, SettingsError> {
+    store(&app)?.set_all_emoji_picked(picked)
 }
 
 /// Makes the emoji `id` the fixed one, or none; returns the settings as kept.
@@ -126,5 +168,5 @@ pub fn announce_changes(app: &AppHandle, store: &SettingsStore) {
 // deadlocks on Windows and freezes every later command.
 #[tauri::command]
 pub async fn open_settings(app: AppHandle) -> tauri::Result<()> {
-    settings_window::open(&app)
+    app_windows::open(&app, &app_windows::SETTINGS)
 }

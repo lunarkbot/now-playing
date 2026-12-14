@@ -26,6 +26,9 @@ pub struct State {
     pub business: Option<BusinessLink>,
     /// The `getUpdates` offset: the id after the last update handled.
     pub update_offset: Option<i64>,
+    /// The owner allowed the bot to set their emoji status, and Telegram has not refused it
+    /// since.
+    pub emoji_status_granted: bool,
     /// Present while the app's text is in the bio: the bio to put back.
     pub original_bio: Option<OriginalBio>,
     /// Present while the app's emoji status is set: the status to put back.
@@ -36,21 +39,28 @@ pub struct State {
     /// The emoji status the app last set, while known to be there: a status that differs from
     /// it, before it expires, was changed by hand.
     pub written_emoji_status: Option<EmojiStatus>,
+    /// Whose profile the saved bio and status are from, once that owner is no longer bound;
+    /// `None` while they are bound, and in a state saved before this was kept.
+    pub copies_of: Option<UserId>,
 }
 
 impl State {
     /// Ties the state to `bot`. Another bot than before drops what belonged to the old one:
     /// the owner binding, the Business connection and the update offset, since update ids are
-    /// counted per bot. The user's own saved bio and status stay, to be restored. Returns
+    /// counted per bot, and the emoji status grant, which was given to the old bot. The user's
+    /// own saved bio and status stay, to be restored. Returns
     /// whether anything was dropped.
     pub fn use_bot(&mut self, bot: UserId) -> bool {
         if self.bot == Some(bot) {
             return false;
         }
-        let dropped =
-            self.owner.is_some() || self.business.is_some() || self.update_offset.is_some();
+        let dropped = self.owner.is_some()
+            || self.business.is_some()
+            || self.update_offset.is_some()
+            || self.emoji_status_granted;
         *self = Self {
             bot: Some(bot),
+            copies_of: self.copies_owner(),
             original_bio: self.original_bio.take(),
             original_emoji_status: self.original_emoji_status.take(),
             written_bio: self.written_bio.take(),
@@ -58,6 +68,45 @@ impl State {
             ..Self::default()
         };
         dropped
+    }
+
+    /// Binds `owner`. Saved copies of another user's bio and status are dropped: put back
+    /// into this owner's profile, they would write over theirs.
+    pub fn bind(&mut self, owner: Owner) {
+        if self.copies_of.is_some_and(|of| of != owner.id) {
+            self.original_bio = None;
+            self.original_emoji_status = None;
+            self.written_bio = None;
+            self.written_emoji_status = None;
+        }
+        self.copies_of = None;
+        self.owner = Some(owner);
+    }
+
+    /// The owner the saved copies are from, if any are saved.
+    fn copies_owner(&self) -> Option<UserId> {
+        let saved = self.original_bio.is_some()
+            || self.original_emoji_status.is_some()
+            || self.written_bio.is_some()
+            || self.written_emoji_status.is_some();
+        let owner = self.owner.as_ref().map(|owner| owner.id);
+        owner.or(self.copies_of).filter(|_| saved)
+    }
+}
+
+impl State {
+    /// Forgets the bot and all that belonged to it, as [`State::use_bot`] does for another
+    /// bot. The user's own saved bio and status stay: a bot set up later may still put them
+    /// back.
+    pub fn forget_bot(&mut self) {
+        *self = Self {
+            copies_of: self.copies_owner(),
+            original_bio: self.original_bio.take(),
+            original_emoji_status: self.original_emoji_status.take(),
+            written_bio: self.written_bio.take(),
+            written_emoji_status: self.written_emoji_status.take(),
+            ..Self::default()
+        };
     }
 }
 
@@ -274,6 +323,7 @@ mod tests {
                 is_enabled: true,
             }),
             update_offset: Some(101),
+            emoji_status_granted: true,
             original_bio: Some(OriginalBio { bio: None }),
             original_emoji_status: Some(OriginalEmojiStatus {
                 status: Some(EmojiStatus {
@@ -286,6 +336,7 @@ mod tests {
                 custom_emoji_id: CustomEmojiId::parse("456").unwrap(),
                 expires_at: Some(1_700_000_600),
             }),
+            copies_of: None,
         }
     }
 
@@ -299,11 +350,31 @@ mod tests {
             (None, None)
         );
         assert_eq!(state.update_offset, None);
+        assert!(!state.emoji_status_granted);
         let kept = sample();
         assert_eq!(state.original_bio, kept.original_bio);
         assert_eq!(state.original_emoji_status, kept.original_emoji_status);
         assert_eq!(state.written_bio, kept.written_bio);
         assert_eq!(state.written_emoji_status, kept.written_emoji_status);
+        assert_eq!(state.copies_of, Some(UserId(42)), "whose copies they are");
+    }
+
+    #[test]
+    fn forgetting_the_bot_keeps_only_the_users_own_profile() {
+        let mut state = sample();
+        state.forget_bot();
+        let kept = sample();
+        assert_eq!(
+            state,
+            State {
+                original_bio: kept.original_bio,
+                original_emoji_status: kept.original_emoji_status,
+                written_bio: kept.written_bio,
+                written_emoji_status: kept.written_emoji_status,
+                copies_of: Some(UserId(42)),
+                ..State::default()
+            }
+        );
     }
 
     #[test]

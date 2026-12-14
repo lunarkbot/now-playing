@@ -12,8 +12,8 @@ export const ALLOWED_HOSTS: ReadonlyMap<string, AllowedHost> = new Map([
     [
         'api.telegram.org',
         {
-            reason: "The Telegram Bot API, called with the user's own bot token: the one host the app sends data to",
-            files: ['src-tauri/src/'],
+            reason: "The Telegram Bot API, called with the user's own bot token: the one host the app sends data to. The wizard names it in its copy",
+            files: ['src-tauri/src/', 'src/wizard/BotStep.tsx'],
         },
     ],
     [
@@ -21,6 +21,13 @@ export const ALLOWED_HOSTS: ReadonlyMap<string, AllowedHost> = new Map([
         {
             reason: 'The Mini App on GitHub Pages: its URL goes to Telegram on a keyboard button the bot sends; the app never fetches it',
             files: ['src-tauri/src/emoji_access.rs'],
+        },
+    ],
+    [
+        't.me',
+        {
+            reason: "The bot's page, opened in the user's browser so they can message it; and emoji pack links the user pastes, read only for the pack's name. The app itself never fetches it",
+            files: ['src-tauri/src/setup.rs', 'src-tauri/src/emoji_packs.rs'],
         },
     ],
     [
@@ -41,6 +48,13 @@ export const ALLOWED_HOSTS: ReadonlyMap<string, AllowedHost> = new Map([
         'ipc.localhost',
         {
             reason: "Tauri's IPC channel between the window and Rust, named in the CSP; never leaves the machine",
+            files: ['src-tauri/tauri.conf.json'],
+        },
+    ],
+    [
+        'emoji.localhost',
+        {
+            reason: "The app's own protocol for emoji pictures, served by Rust from its cache, named in the CSP; never leaves the machine",
             files: ['src-tauri/tauri.conf.json'],
         },
     ],

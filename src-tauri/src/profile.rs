@@ -7,6 +7,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::media::Track;
+use crate::problem::Problem;
 use crate::state::{BusinessLink, OriginalBio, OriginalEmojiStatus, State, StateError, StateFile};
 use crate::telegram::{Bot, EmojiStatus, TelegramError, UserId};
 
@@ -15,6 +16,9 @@ pub const BIO_LIMIT: usize = 140;
 
 /// An emoji status that expires sooner than this is not worth restoring.
 const RESTORE_MARGIN_SECS: i64 = 60;
+
+/// Telegram's code for a rate limit, which may come without the wait it asks for.
+const TOO_MANY_REQUESTS: i32 = 429;
 
 /// How far Telegram's clock may run ahead of ours: the app's emoji status missing this close
 /// to its expiry has expired, not been cleared by hand.
@@ -261,6 +265,31 @@ pub fn hand_emoji_status_over(file: &StateFile, state: &mut State) -> Result<(),
     })
 }
 
+/// Leaves to the user what they changed by hand since the app last set it: its saved copy is
+/// dropped, so nothing writes it over or puts it back. Returns what they changed.
+///
+/// # Errors
+///
+/// A [`ProfileError`] if the profile cannot be read or the state cannot be saved.
+pub async fn leave_hand_edits(
+    bot: &Bot,
+    file: &StateFile,
+    state: &mut State,
+    now: i64,
+) -> Result<Edits, ProfileError> {
+    // A Business link that cannot write the bio fails the change on its own: reading the bio
+    // first would cost a call on every retry.
+    let bio = check_bio_link(state).is_ok();
+    let edits = edits_by_hand(bot, state, bio, now).await?;
+    if edits.bio {
+        hand_bio_over(file, state)?;
+    }
+    if edits.emoji_status {
+        hand_emoji_status_over(file, state)?;
+    }
+    Ok(edits)
+}
+
 /// Sets the owner's emoji status, saving the user's own first.
 ///
 /// # Errors
@@ -286,16 +315,23 @@ pub async fn set_emoji_status(
     let previous = forget_written_emoji_status(file, state)?;
     let written = bot.set_user_emoji_status(owner, Some(status)).await;
     if refused(&written) {
+        let denied = written.as_ref().is_err_and(is_denial);
         let _ = commit(file, state, |s| {
             s.written_emoji_status = previous;
             if took_copy {
                 s.original_emoji_status = None;
             }
+            if denied {
+                s.emoji_status_granted = false;
+            }
         });
     }
     written?;
+    // Telegram takes the status only from a bot the owner allowed: proof of the grant, even
+    // one the app never heard or forgot after a mistyped emoji id was refused.
     commit(file, state, |s| {
-        s.written_emoji_status = Some(status.clone())
+        s.written_emoji_status = Some(status.clone());
+        s.emoji_status_granted = true;
     })?;
     Ok(())
 }
@@ -318,8 +354,8 @@ fn forget_written_emoji_status(
 ///
 /// # Errors
 ///
-/// The first [`ProfileError`] met; a copy that could not be restored stays saved for the
-/// next attempt.
+/// A [`ProfileError`] of either: one that [`may_pass`] before one that may not, else the
+/// bio's. A copy that could not be restored stays saved for the next attempt.
 pub async fn restore(
     bot: &Bot,
     file: &StateFile,
@@ -327,10 +363,14 @@ pub async fn restore(
 ) -> Result<Restored, ProfileError> {
     let bio = restore_bio(bot, file, state).await;
     let emoji_status = restore_emoji_status(bot, file, state).await;
-    Ok(Restored {
-        bio: bio?,
-        emoji_status: emoji_status?,
-    })
+    match (bio, emoji_status) {
+        (Ok(bio), Ok(emoji_status)) => Ok(Restored { bio, emoji_status }),
+        // Whether trying again is worth it hangs on the error given.
+        (Err(bio), Err(emoji_status)) if !may_pass(&bio) && may_pass(&emoji_status) => {
+            Err(emoji_status)
+        }
+        (Err(error), _) | (_, Err(error)) => Err(error),
+    }
 }
 
 async fn restore_bio(bot: &Bot, file: &StateFile, state: &mut State) -> Result<bool, ProfileError> {
@@ -383,6 +423,7 @@ pub async fn restore_emoji_status(
         commit(file, state, |s| {
             s.original_emoji_status = None;
             s.written_emoji_status = None;
+            s.emoji_status_granted = false;
         })?;
         return Ok(false);
     }
@@ -395,6 +436,25 @@ pub async fn restore_emoji_status(
         s.written_emoji_status = None;
     })?;
     Ok(true)
+}
+
+/// Whether a failed change may succeed if tried again later: Telegram out of reach, busy or
+/// rate limiting, or a state file that could not be saved. A refusal, a rejected token or a
+/// missing Business connection stays until the user acts.
+#[must_use]
+pub fn may_pass(error: &ProfileError) -> bool {
+    match error {
+        ProfileError::Telegram(TelegramError::Api {
+            code, retry_after, ..
+        }) => retry_after.is_some() || *code == TOO_MANY_REQUESTS || *code >= 500,
+        ProfileError::Telegram(error) => Problem::of_telegram(error) == Problem::Offline,
+        ProfileError::State(_) => true,
+        ProfileError::NoOwner
+        | ProfileError::NoBusinessLink
+        | ProfileError::BusinessLinkDisabled
+        | ProfileError::NoBioRight
+        | ProfileError::BioTooLong(_) => false,
+    }
 }
 
 /// Telegram turned the request down for good, as it does the emoji status of a user who has
@@ -780,6 +840,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(state.written_emoji_status, Some(app_status()));
+        assert!(
+            file.load().unwrap().emoji_status_granted,
+            "a status taken proves the grant"
+        );
         assert_eq!(
             file.load().unwrap().written_emoji_status,
             Some(app_status())
@@ -842,12 +906,92 @@ mod tests {
     async fn denied_restore_of_the_emoji_status_forgets_the_copy() {
         let api = fake_api::serve(&[("setUserEmojiStatus", REFUSED)]);
         let file = writable("status-denied");
-        let mut state = status_written();
+        let mut state = State {
+            emoji_status_granted: true,
+            ..status_written()
+        };
         let restored = restore_emoji_status(&api.bot, &file, &mut state).await;
         assert!(!restored.unwrap(), "nothing was put back");
         assert_eq!(state.original_emoji_status, None);
         assert_eq!(state.written_emoji_status, None);
+        assert!(!state.emoji_status_granted);
         assert_eq!(file.load().unwrap().original_emoji_status, None);
+    }
+
+    #[test]
+    fn only_a_failure_that_may_pass_is_worth_waiting_for() {
+        let api = |code, retry_after| {
+            ProfileError::Telegram(TelegramError::Api {
+                method: "setBusinessAccountBio",
+                code,
+                description: String::new(),
+                retry_after,
+            })
+        };
+        assert!(may_pass(&api(429, Some(5))));
+        assert!(may_pass(&api(429, None)));
+        assert!(may_pass(&api(502, None)));
+        assert!(!may_pass(&api(401, None)));
+        assert!(!may_pass(&api(403, None)));
+        assert!(!may_pass(&ProfileError::NoBusinessLink));
+        assert!(!may_pass(&ProfileError::NoBioRight));
+    }
+
+    #[tokio::test]
+    async fn restore_gives_the_failure_that_may_pass() {
+        let busy = r#"{"ok":false,"error_code":502,"description":"Bad Gateway"}"#;
+        let api = fake_api::serve(&[("setUserEmojiStatus", busy)]);
+        let file = writable("restore-passing");
+        let mut state = State {
+            business: Some(BusinessLink {
+                connection_id: "conn".to_owned(),
+                can_edit_bio: true,
+                is_enabled: false,
+            }),
+            ..State {
+                original_bio: written().original_bio,
+                ..status_written()
+            }
+        };
+        let result = restore(&api.bot, &file, &mut state).await;
+        assert!(
+            result.as_ref().is_err_and(may_pass),
+            "a lasting bio failure hid one that may pass: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn denied_emoji_status_forgets_the_grant() {
+        let api = fake_api::serve(&[("setUserEmojiStatus", REFUSED)]);
+        let file = writable("status-denied-grant");
+        let mut state = State {
+            emoji_status_granted: true,
+            ..status_written()
+        };
+        assert!(
+            set_emoji_status(&api.bot, &file, &mut state, &app_status())
+                .await
+                .is_err()
+        );
+        assert!(!state.emoji_status_granted);
+        assert!(!file.load().unwrap().emoji_status_granted);
+    }
+
+    #[tokio::test]
+    async fn emoji_status_turned_down_for_a_passing_reason_keeps_the_grant() {
+        let limited = r#"{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":5}}"#;
+        let api = fake_api::serve(&[("setUserEmojiStatus", limited)]);
+        let file = writable("status-limited-grant");
+        let mut state = State {
+            emoji_status_granted: true,
+            ..status_written()
+        };
+        assert!(
+            set_emoji_status(&api.bot, &file, &mut state, &app_status())
+                .await
+                .is_err()
+        );
+        assert!(state.emoji_status_granted);
     }
 
     #[tokio::test]
@@ -875,6 +1019,23 @@ mod tests {
         hand_emoji_status_over(&file, &mut state).unwrap();
         assert_eq!(state.original_emoji_status, None);
         assert_eq!(state.written_emoji_status, None);
+    }
+
+    #[tokio::test]
+    async fn a_bio_edited_by_hand_is_not_put_back() {
+        let api = fake_api::serve(&[GET_CHAT]);
+        let file = writable("left-to-the-user");
+        let mut state = written();
+        let edits = leave_hand_edits(&api.bot, &file, &mut state, NOW)
+            .await
+            .unwrap();
+        assert!(edits.bio);
+        restore(&api.bot, &file, &mut state).await.unwrap();
+        assert_eq!(
+            api.methods(),
+            ["getChat"],
+            "the user's own edit is written over"
+        );
     }
 
     #[tokio::test]

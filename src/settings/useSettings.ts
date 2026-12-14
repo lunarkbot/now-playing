@@ -52,9 +52,19 @@ export function addEmoji(id: string): Promise<string | null> {
     );
 }
 
+/** Adds the custom emoji of `ids` the set lacks. */
+export function addEmojiList(ids: readonly string[]): void {
+    void keep(invoke('add_emoji_list', { ids }));
+}
+
 /** Lets the random modes pick the emoji `id`, or not. */
 export function setEmojiPicked(id: string, picked: boolean): void {
     void keep(invoke('set_emoji_picked', { id, picked }));
+}
+
+/** Lets the random modes pick every emoji of the set, or none. */
+export function setAllEmojiPicked(picked: boolean): void {
+    void keep(invoke('set_all_emoji_picked', { picked }));
 }
 
 /** Makes the emoji `id` the fixed one, or, with `chosen` false, none. */

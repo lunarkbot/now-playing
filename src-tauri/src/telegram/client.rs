@@ -5,13 +5,19 @@ use std::time::Duration;
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Serialize};
 
-use super::types::{ChatFullInfo, EmojiStatus, ReplyMarkup, Update, UserId};
+use super::types::{
+    BusinessConnection, ChatFullInfo, CustomEmojiId, EmojiStatus, File, ReplyMarkup, Sticker,
+    StickerSet, Update, User, UserId,
+};
 use crate::token::BotToken;
 
 const API_ORIGIN: &str = "https://api.telegram.org";
 
 /// How long a call other than a long poll may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The largest file [`Bot::download`] takes: an emoji's picture is a few kilobytes.
+const MAX_DOWNLOAD_BYTES: usize = 512 * 1024;
 
 /// Extra time a long poll gets past the poll timeout Telegram is asked to hold the request for.
 const LONG_POLL_GRACE: Duration = Duration::from_secs(10);
@@ -31,6 +37,9 @@ pub enum TelegramError {
     /// Telegram answered with something that is not a Bot API response.
     #[error("the Telegram Bot API sent an answer that could not be read: {0}")]
     Malformed(serde_json::Error),
+    /// A file to download is larger than the app takes.
+    #[error("the file is larger than {MAX_DOWNLOAD_BYTES} bytes")]
+    TooLarge,
     /// Telegram refused the call.
     #[error("Telegram refused `{method}`: {description} (error {code})")]
     Api {
@@ -57,6 +66,8 @@ pub struct Bot {
     http: reqwest::Client,
     /// `https://api.telegram.org/bot<token>`: a secret, never logged or shown.
     base: String,
+    /// `https://api.telegram.org/file/bot<token>`, where files download from: as secret.
+    files: String,
 }
 
 impl Bot {
@@ -67,10 +78,10 @@ impl Bot {
     /// [`TelegramError::Client`] if the HTTP client cannot be set up, such as when the
     /// system TLS backend fails to load.
     pub fn new(token: &BotToken) -> Result<Self, TelegramError> {
-        Self::with_base(format!("{API_ORIGIN}/bot{}", token.expose()))
+        Self::with_origin(API_ORIGIN, token.expose())
     }
 
-    fn with_base(base: String) -> Result<Self, TelegramError> {
+    fn with_origin(origin: &str, token: &str) -> Result<Self, TelegramError> {
         // The token is in the URL: a followed redirect would carry it to another host in
         // the Referer header. The Bot API never redirects.
         let http = reqwest::Client::builder()
@@ -78,7 +89,11 @@ impl Bot {
             .referer(false)
             .build()
             .map_err(TelegramError::Client)?;
-        Ok(Self { http, base })
+        Ok(Self {
+            http,
+            base: format!("{origin}/bot{token}"),
+            files: format!("{origin}/file/bot{token}"),
+        })
     }
 
     /// Fetches the updates after `offset`, waiting up to `timeout` for one to arrive.
@@ -108,6 +123,17 @@ impl Bot {
             .await
     }
 
+    /// The bot itself: what Telegram knows the token as.
+    ///
+    /// # Errors
+    ///
+    /// A [`TelegramError`] if the call fails; a 401 [`TelegramError::Api`] means Telegram
+    /// does not accept the token.
+    pub async fn get_me(&self) -> Result<User, TelegramError> {
+        self.call("getMe", &serde_json::Map::new(), REQUEST_TIMEOUT)
+            .await
+    }
+
     /// Reads the user's profile: bio and emoji status.
     ///
     /// # Errors
@@ -119,6 +145,26 @@ impl Bot {
             chat_id: UserId,
         }
         self.call("getChat", &Params { chat_id: user }, REQUEST_TIMEOUT)
+            .await
+    }
+
+    /// The bot's Business connection `connection_id`, with the rights it holds now.
+    ///
+    /// # Errors
+    ///
+    /// A [`TelegramError`] if the call fails.
+    pub async fn get_business_connection(
+        &self,
+        connection_id: &str,
+    ) -> Result<BusinessConnection, TelegramError> {
+        #[derive(Serialize)]
+        struct Params<'a> {
+            business_connection_id: &'a str,
+        }
+        let params = Params {
+            business_connection_id: connection_id,
+        };
+        self.call("getBusinessConnection", &params, REQUEST_TIMEOUT)
             .await
     }
 
@@ -177,8 +223,97 @@ impl Bot {
             .map(drop)
     }
 
+    /// The stickers behind custom emoji `ids`; an id Telegram does not know is left out.
+    ///
+    /// # Errors
+    ///
+    /// A [`TelegramError`] if the call fails.
+    pub async fn get_custom_emoji_stickers(
+        &self,
+        ids: &[CustomEmojiId],
+    ) -> Result<Vec<Sticker>, TelegramError> {
+        #[derive(Serialize)]
+        struct Params<'a> {
+            custom_emoji_ids: &'a [CustomEmojiId],
+        }
+        let params = Params {
+            custom_emoji_ids: ids,
+        };
+        self.call("getCustomEmojiStickers", &params, REQUEST_TIMEOUT)
+            .await
+    }
+
+    /// The sticker set called `name`, as in its `t.me/addemoji/<name>` link.
+    ///
+    /// # Errors
+    ///
+    /// A [`TelegramError`] if the call fails; a 400 [`TelegramError::Api`] when no set goes by
+    /// that name.
+    pub async fn get_sticker_set(&self, name: &str) -> Result<StickerSet, TelegramError> {
+        #[derive(Serialize)]
+        struct Params<'a> {
+            name: &'a str,
+        }
+        self.call("getStickerSet", &Params { name }, REQUEST_TIMEOUT)
+            .await
+    }
+
+    /// Where the file `file_id` can be downloaded from, for an hour at least.
+    ///
+    /// # Errors
+    ///
+    /// A [`TelegramError`] if the call fails.
+    pub async fn get_file(&self, file_id: &str) -> Result<File, TelegramError> {
+        #[derive(Serialize)]
+        struct Params<'a> {
+            file_id: &'a str,
+        }
+        self.call("getFile", &Params { file_id }, REQUEST_TIMEOUT)
+            .await
+    }
+
+    /// Downloads the file at `file_path`, as [`Bot::get_file`] gave it.
+    ///
+    /// # Errors
+    ///
+    /// A [`TelegramError`] if the download fails or Telegram refuses it, or
+    /// [`TelegramError::TooLarge`] past [`MAX_DOWNLOAD_BYTES`].
+    pub async fn download(&self, file_path: &str) -> Result<Vec<u8>, TelegramError> {
+        let mut response = self
+            .http
+            .get(format!("{}/{file_path}", self.files))
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await
+            .map_err(TelegramError::transport)?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(TelegramError::Api {
+                method: "download",
+                code: i32::from(status.as_u16()),
+                description: status.canonical_reason().unwrap_or_default().to_owned(),
+                retry_after: None,
+            });
+        }
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_DOWNLOAD_BYTES as u64)
+        {
+            return Err(TelegramError::TooLarge);
+        }
+        // Read piece by piece: without a length given, the limit is all that ends the body.
+        let mut body = Vec::new();
+        while let Some(piece) = response.chunk().await.map_err(TelegramError::transport)? {
+            if body.len() + piece.len() > MAX_DOWNLOAD_BYTES {
+                return Err(TelegramError::TooLarge);
+            }
+            body.extend_from_slice(&piece);
+        }
+        Ok(body)
+    }
+
     /// Sends a text message to the user in the private chat with the bot, with a keyboard
-    /// shown or taken away.
+    /// shown or taken away, or with `None` the keyboard left as it is.
     ///
     /// # Errors
     ///
@@ -188,13 +323,14 @@ impl Bot {
         &self,
         user: UserId,
         text: &str,
-        markup: &ReplyMarkup,
+        markup: Option<&ReplyMarkup>,
     ) -> Result<(), TelegramError> {
         #[derive(Serialize)]
         struct Params<'a> {
             chat_id: UserId,
             text: &'a str,
-            reply_markup: &'a ReplyMarkup,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            reply_markup: Option<&'a ReplyMarkup>,
         }
         let params = Params {
             chat_id: user,
@@ -345,7 +481,7 @@ pub(crate) mod fake_api {
                 .unwrap();
             }
         });
-        let bot = Bot::with_base(format!("http://127.0.0.1:{port}/bot1:fake")).unwrap();
+        let bot = Bot::with_origin(&format!("http://127.0.0.1:{port}"), "1:fake").unwrap();
         FakeApi { bot, calls }
     }
 }
@@ -418,6 +554,62 @@ mod tests {
         assert!(matches!(error, TelegramError::Malformed(_)));
     }
 
+    /// Answers one request with `head` and then `body`, written as it is.
+    fn serve_once(head: String, body: Vec<u8>) -> Bot {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let api = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = api.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = api.accept().unwrap();
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request).unwrap();
+            stream.write_all(head.as_bytes()).unwrap();
+            // The client may hang up once it has seen enough.
+            let _ = stream.write_all(&body);
+        });
+        Bot::with_origin(&format!("http://127.0.0.1:{port}"), "1:fake").unwrap()
+    }
+
+    #[tokio::test]
+    async fn download_refused_by_its_status_is_an_error() {
+        let bot = serve_once(
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n".to_owned(),
+            b"{}".to_vec(),
+        );
+        let error = bot.download("stickers/gone.webp").await.unwrap_err();
+        assert!(
+            matches!(
+                error,
+                TelegramError::Api {
+                    method: "download",
+                    code: 404,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn download_past_the_limit_is_refused_with_a_length_or_without() {
+        let large = MAX_DOWNLOAD_BYTES + 1;
+        let told = serve_once(
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {large}\r\nConnection: close\r\n\r\n"),
+            Vec::new(),
+        );
+        let error = told.download("stickers/large.webp").await.unwrap_err();
+        assert!(matches!(error, TelegramError::TooLarge), "{error:?}");
+
+        let untold = serve_once(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_owned(),
+            vec![0; large],
+        );
+        let error = untold.download("stickers/large.webp").await.unwrap_err();
+        assert!(matches!(error, TelegramError::TooLarge), "{error:?}");
+    }
+
     #[tokio::test]
     async fn redirect_is_not_followed() {
         use std::io::{Read, Write};
@@ -439,7 +631,7 @@ mod tests {
             .unwrap();
         });
 
-        let bot = Bot::with_base(format!("http://127.0.0.1:{port}/bot1:SECRET")).unwrap();
+        let bot = Bot::with_origin(&format!("http://127.0.0.1:{port}"), "1:SECRET").unwrap();
         let error = bot.get_chat(UserId(1)).await.unwrap_err();
         assert!(matches!(error, TelegramError::Malformed(_)), "{error:?}");
         assert!(elsewhere.accept().is_err(), "the redirect was followed");
@@ -448,11 +640,47 @@ mod tests {
     #[tokio::test]
     async fn transport_error_does_not_reveal_the_token() {
         // Port 1 on loopback refuses the connection without leaving the machine.
-        let bot = Bot::with_base("http://127.0.0.1:1/bot123456:SECRET-token".to_owned()).unwrap();
+        let bot = Bot::with_origin("http://127.0.0.1:1", "123456:SECRET-token").unwrap();
         let error = bot.get_chat(UserId(1)).await.unwrap_err();
         assert!(matches!(error, TelegramError::Transport(_)));
         let shown = format!("{error} {error:?}");
         assert!(!shown.contains("SECRET-token"), "token leaked: {shown}");
+        let error = bot.download("stickers/file_0.webp").await.unwrap_err();
+        assert!(matches!(error, TelegramError::Transport(_)));
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains("SECRET-token"), "token leaked: {shown}");
+    }
+
+    #[tokio::test]
+    async fn custom_emoji_stickers_and_their_file_are_read() {
+        let api = fake_api::serve(&[
+            (
+                "getCustomEmojiStickers",
+                r#"{"ok":true,"result":[{"file_id":"sticker","file_unique_id":"u","type":"custom_emoji","width":100,"height":100,"is_animated":false,"is_video":false,"custom_emoji_id":"5368324170671202286"}]}"#,
+            ),
+            (
+                "getFile",
+                r#"{"ok":true,"result":{"file_id":"sticker","file_unique_id":"u","file_size":4,"file_path":"stickers/file_0.webp"}}"#,
+            ),
+            ("file_0.webp", "RIFF"),
+        ]);
+        let id = CustomEmojiId::parse("5368324170671202286").unwrap();
+        let stickers = api
+            .bot
+            .get_custom_emoji_stickers(std::slice::from_ref(&id))
+            .await
+            .unwrap();
+        assert_eq!(stickers.len(), 1);
+        assert_eq!(stickers[0].custom_emoji_id, Some(id));
+        assert_eq!(stickers[0].picture(), Some("sticker"));
+        let file = api.bot.get_file("sticker").await.unwrap();
+        assert_eq!(file.file_path.as_deref(), Some("stickers/file_0.webp"));
+        assert_eq!(
+            api.bot.download("stickers/file_0.webp").await.unwrap(),
+            b"RIFF"
+        );
+        let (_, asked) = &api.calls()[0];
+        assert_eq!(asked, r#"{"custom_emoji_ids":["5368324170671202286"]}"#);
     }
 }
 //endregion

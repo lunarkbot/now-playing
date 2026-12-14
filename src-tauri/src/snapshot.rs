@@ -29,6 +29,8 @@ pub struct Snapshot {
     pub emoji_status: Option<ShownEmojiStatus>,
     /// The allowed players, in the order first seen, each with what it is doing.
     pub players: Vec<Player>,
+    /// Setup is not done: no bot token is stored or no owner is bound, so the engine waits.
+    pub needs_setup: bool,
 }
 
 /// The app's emoji status and when it expires unless set again.
@@ -118,6 +120,15 @@ impl Snapshot {
         Self::new(condition, &[], &[], None, None)
     }
 
+    /// The snapshot while setup is not done: idle, waiting for the wizard.
+    #[must_use]
+    pub fn needing_setup() -> Self {
+        Self {
+            needs_setup: true,
+            ..Self::empty(None)
+        }
+    }
+
     /// The snapshot in `condition`, of the allowed `players` and their `sessions`. The track
     /// shown is the broadcast one while there is one, since the bio still carries it for a
     /// moment after its player stopped; else `current`.
@@ -173,6 +184,7 @@ impl Snapshot {
                         .unwrap_or(PlayerState::Idle),
                 })
                 .collect(),
+            needs_setup: false,
         }
     }
 }
@@ -406,6 +418,15 @@ mod tests {
     }
 
     #[test]
+    fn setup_not_done_is_idle_and_says_so() {
+        let snapshot = Snapshot::needing_setup();
+        assert!(snapshot.needs_setup);
+        assert_eq!(snapshot.status, Status::Idle);
+        assert_eq!(snapshot.problem, None);
+        assert!(!Snapshot::empty(None).needs_setup);
+    }
+
+    #[test]
     fn problem_is_sent_only_with_an_error() {
         let idle = Condition {
             problem: Some(Problem::Offline),
@@ -447,6 +468,7 @@ mod tests {
                 "bio": null,
                 "emojiStatus": null,
                 "players": [{ "name": "Spotify", "state": "paused" }],
+                "needsSetup": false,
             }))
         );
     }

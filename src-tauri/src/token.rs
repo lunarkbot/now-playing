@@ -131,6 +131,18 @@ mod keyring {
         pub fn store(&self) -> Result<(), TokenError> {
             Ok(entry()?.set_password(&self.text)?)
         }
+
+        /// Deletes the stored token from the Windows Credential Manager; none stored is fine.
+        ///
+        /// # Errors
+        ///
+        /// [`TokenError::Keyring`] if the Credential Manager fails.
+        pub fn delete() -> Result<(), TokenError> {
+            match entry()?.delete_credential() {
+                Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+                Err(error) => Err(error.into()),
+            }
+        }
     }
 }
 

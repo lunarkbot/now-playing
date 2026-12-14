@@ -38,6 +38,18 @@ pub struct Message {
     pub text: Option<String>,
     /// What a Mini App opened from a keyboard button sent back.
     pub web_app_data: Option<WebAppData>,
+    /// The marked-up parts of the text, custom emoji among them.
+    #[serde(default)]
+    pub entities: Vec<MessageEntity>,
+}
+
+/// A marked-up part of a message's text.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct MessageEntity {
+    /// The custom emoji shown there, for a custom emoji entity.
+    // Text, not a `CustomEmojiId`: one Telegram wrote oddly must not fail the whole batch of
+    // updates, which would then come again and again.
+    pub custom_emoji_id: Option<String>,
 }
 
 /// The data a Mini App sent with `Telegram.WebApp.sendData`.
@@ -168,13 +180,47 @@ pub struct BusinessConnection {
     pub is_enabled: bool,
 }
 
-/// What a business bot may do on the account it is connected to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+/// The rights of a business bot that the app reads: the bio, the four message rights and
+/// the three that move Stars or gifts.
+// Telegram omits a right the bot does not hold instead of sending `false`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
 pub struct BusinessBotRights {
-    /// The bot may change the account's bio.
-    // Telegram omits a right the bot does not hold instead of sending `false`.
-    #[serde(default)]
+    /// May send and edit messages in chats with an incoming message in the last 24 hours.
+    pub can_reply: bool,
+    /// May mark incoming messages as read.
+    pub can_read_messages: bool,
+    /// May delete the messages it sent.
+    pub can_delete_sent_messages: bool,
+    /// May delete any message in the chats it manages.
+    pub can_delete_all_messages: bool,
+    /// May change the account's bio.
     pub can_edit_bio: bool,
+    /// May send the account's Stars away.
+    pub can_transfer_stars: bool,
+    /// May give the account's gifts away and pay Stars to upgrade them.
+    pub can_transfer_and_upgrade_gifts: bool,
+    /// May turn the account's gifts into Stars, which cannot be undone.
+    pub can_convert_gifts_to_stars: bool,
+}
+
+impl BusinessBotRights {
+    /// Whether the bot may act in the account's chats: reply, mark read or delete.
+    #[must_use]
+    pub fn reach_chats(&self) -> bool {
+        self.can_reply
+            || self.can_read_messages
+            || self.can_delete_sent_messages
+            || self.can_delete_all_messages
+    }
+
+    /// Whether the bot may spend the account's Stars or give away or convert its gifts.
+    #[must_use]
+    pub fn move_stars_or_gifts(&self) -> bool {
+        self.can_transfer_stars
+            || self.can_transfer_and_upgrade_gifts
+            || self.can_convert_gifts_to_stars
+    }
 }
 
 /// The parts of a `getChat` answer the app reads: the user's own bio and emoji status.
@@ -199,6 +245,77 @@ impl ChatFullInfo {
                 expires_at: self.emoji_status_expiration_date,
             })
     }
+}
+
+/// A sticker, as `getCustomEmojiStickers` gives one.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Sticker {
+    /// The sticker's own file: WebP, or TGS when animated, or WebM when a video.
+    pub file_id: String,
+    /// The sticker is a TGS animation.
+    pub is_animated: bool,
+    /// The sticker is a WebM video.
+    pub is_video: bool,
+    /// A still picture of it, which an animated or a video sticker may have.
+    pub thumbnail: Option<PhotoSize>,
+    /// The custom emoji it is.
+    pub custom_emoji_id: Option<CustomEmojiId>,
+}
+
+impl Sticker {
+    /// Whether it is an animation or a video rather than a still picture.
+    #[must_use]
+    pub fn moves(&self) -> bool {
+        self.is_animated || self.is_video
+    }
+
+    /// The file to show it with as a still picture: its own when static, else its thumbnail.
+    #[must_use]
+    pub fn picture(&self) -> Option<&str> {
+        if self.moves() {
+            self.thumbnail
+                .as_ref()
+                .map(|thumbnail| thumbnail.file_id.as_str())
+        } else {
+            Some(&self.file_id)
+        }
+    }
+}
+
+/// One size of a picture.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PhotoSize {
+    /// The file to download it with.
+    pub file_id: String,
+}
+
+/// A file ready to download, as `getFile` gives it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct File {
+    /// Where it downloads from; absent when Telegram cannot serve it.
+    pub file_path: Option<String>,
+}
+
+/// A sticker set: a pack of stickers or of custom emoji.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct StickerSet {
+    /// The pack's name as its owner titled it.
+    pub title: String,
+    /// What the pack holds.
+    pub sticker_type: StickerType,
+    /// The pack's stickers, in its order.
+    pub stickers: Vec<Sticker>,
+}
+
+/// What a sticker set holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StickerType {
+    /// Custom emoji.
+    CustomEmoji,
+    /// Stickers, masks, or a kind added later.
+    #[serde(other)]
+    Other,
 }
 
 /// The id of a custom emoji: a positive 64-bit number, written in decimal.
@@ -349,8 +466,78 @@ mod tests {
         assert!(connection.is_enabled);
         assert_eq!(
             connection.rights,
-            Some(BusinessBotRights { can_edit_bio: true })
+            Some(BusinessBotRights {
+                can_edit_bio: true,
+                can_read_messages: true,
+                ..BusinessBotRights::default()
+            })
         );
+    }
+
+    #[test]
+    fn the_rights_read_parse_among_the_others() {
+        let rights: BusinessBotRights = parse(
+            r#"{"can_reply":true,"can_read_messages":true,"can_delete_sent_messages":true,
+                "can_delete_all_messages":true,"can_edit_name":true,"can_edit_bio":true,
+                "can_edit_profile_photo":true,"can_edit_username":true,
+                "can_change_gift_settings":true,"can_view_gifts_and_stars":true,
+                "can_convert_gifts_to_stars":true,"can_transfer_and_upgrade_gifts":true,
+                "can_transfer_stars":true,"can_manage_stories":true}"#,
+        );
+        assert!(rights.reach_chats());
+        assert!(rights.can_edit_bio && rights.move_stars_or_gifts());
+        assert!(
+            rights.can_transfer_stars
+                && rights.can_transfer_and_upgrade_gifts
+                && rights.can_convert_gifts_to_stars
+        );
+    }
+
+    #[test]
+    fn each_stars_or_gifts_right_moves_them() {
+        let stars = BusinessBotRights {
+            can_transfer_stars: true,
+            ..BusinessBotRights::default()
+        };
+        let gifts = BusinessBotRights {
+            can_transfer_and_upgrade_gifts: true,
+            ..BusinessBotRights::default()
+        };
+        let conversion = BusinessBotRights {
+            can_convert_gifts_to_stars: true,
+            ..BusinessBotRights::default()
+        };
+        assert!(stars.move_stars_or_gifts() && gifts.move_stars_or_gifts());
+        assert!(conversion.move_stars_or_gifts());
+        assert!(!BusinessBotRights::default().move_stars_or_gifts());
+    }
+
+    #[test]
+    fn each_message_right_reaches_chats() {
+        let only = [
+            BusinessBotRights {
+                can_reply: true,
+                ..BusinessBotRights::default()
+            },
+            BusinessBotRights {
+                can_read_messages: true,
+                ..BusinessBotRights::default()
+            },
+            BusinessBotRights {
+                can_delete_sent_messages: true,
+                ..BusinessBotRights::default()
+            },
+            BusinessBotRights {
+                can_delete_all_messages: true,
+                ..BusinessBotRights::default()
+            },
+        ];
+        assert!(only.iter().all(BusinessBotRights::reach_chats));
+        let bio_only = BusinessBotRights {
+            can_edit_bio: true,
+            ..BusinessBotRights::default()
+        };
+        assert!(!bio_only.reach_chats());
     }
 
     #[test]
@@ -362,7 +549,8 @@ mod tests {
         assert_eq!(
             connection.rights,
             Some(BusinessBotRights {
-                can_edit_bio: false
+                can_reply: true,
+                ..BusinessBotRights::default()
             })
         );
     }

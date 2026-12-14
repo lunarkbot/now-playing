@@ -52,6 +52,8 @@ export interface Snapshot {
     /** The app's emoji status, while broadcasting with one set. */
     readonly emojiStatus: ShownEmojiStatus | null;
     readonly players: readonly Player[];
+    /** Setup is not done: no bot token or no owner yet, so the engine waits. */
+    readonly needsSetup: boolean;
 }
 
 const STATUSES: readonly Status[] = ['broadcasting', 'idle', 'paused', 'error'];
@@ -158,6 +160,10 @@ export function parseSnapshot(value: unknown): Snapshot | Error {
         }
         players.push(player);
     }
+    const { needsSetup } = value;
+    if (typeof needsSetup !== 'boolean') {
+        return new Error('needsSetup is not a boolean');
+    }
     return {
         status,
         paused,
@@ -167,5 +173,6 @@ export function parseSnapshot(value: unknown): Snapshot | Error {
         bio,
         emojiStatus,
         players,
+        needsSetup,
     };
 }
