@@ -9,7 +9,7 @@ use ico::IconDir;
 use tauri::async_runtime;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager as _, Runtime};
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
@@ -82,14 +82,13 @@ impl MainAction {
     }
 }
 
-/// What the tray shows now: the icon and the label of the menu's first item.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Shown {
-    look: Look,
-    action: MainAction,
+/// The menu's first item and the action it offers since the menu last opened.
+struct MainItem<R: Runtime> {
+    item: MenuItem<R>,
+    offered: Mutex<MainAction>,
 }
 
-/// Creates the tray icon with its menu and keeps both in step with the engine.
+/// Creates the tray icon with its menu and keeps the icon in step with the engine.
 ///
 /// # Errors
 ///
@@ -98,38 +97,46 @@ pub fn create<R: Runtime>(
     app: &AppHandle<R>,
     mut snapshot: watch::Receiver<Snapshot>,
 ) -> tauri::Result<()> {
-    let first = Shown {
-        look: look(app, snapshot.borrow().status),
-        action: MainAction::of(&snapshot.borrow()),
-    };
-    let main_item = MenuItem::with_id(app, MAIN_ITEM, first.action.label(), true, None::<&str>)?;
+    let first = look(app, snapshot.borrow().status);
+    let action = MainAction::of(&snapshot.borrow());
+    let main = Arc::new(MainItem {
+        item: MenuItem::with_id(app, MAIN_ITEM, action.label(), true, None::<&str>)?,
+        offered: Mutex::new(action),
+    });
     let menu = Menu::with_items(
         app,
         &[
-            &main_item,
+            &main.item,
             &MenuItem::with_id(app, SETTINGS_ITEM, "Settings", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, QUIT_ITEM, "Quit", true, None::<&str>)?,
         ],
     )?;
-    let for_menu = snapshot.clone();
+    let (main_for_clicks, main_for_menu) = (Arc::clone(&main), main);
+    let for_clicks = snapshot.clone();
     // Only the app keeps the tray icon: the copy that drops last removes it from the
     // taskbar, and a copy kept here would outlive the exit and leave a dead icon behind.
     TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(TOOLTIP)
-        .icon(icon(first.look)?)
+        .icon(icon(first)?)
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(move |app, event| on_menu(app, event.id().as_ref(), &for_menu))
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
+        .show_menu_on_right_click(false)
+        .on_menu_event(move |app, event| on_menu(app, event.id().as_ref(), &main_for_menu))
+        .on_tray_icon_event(move |tray, event| {
+            let TrayIconEvent::Click {
+                button,
                 button_state: MouseButtonState::Up,
                 rect,
                 ..
             } = event
-            {
-                flyout::toggle(tray.app_handle(), rect);
+            else {
+                return;
+            };
+            match button {
+                MouseButton::Left => flyout::toggle(tray.app_handle(), rect),
+                MouseButton::Right => open_menu(tray, &main_for_clicks, &for_clicks),
+                MouseButton::Middle => {}
             }
         })
         .build(app)?;
@@ -145,15 +152,12 @@ pub fn create<R: Runtime>(
                 changed = snapshot.changed(), if following => following = changed.is_ok(),
                 _ = poll.tick() => {}
             }
-            let (status, action) = {
-                let current = snapshot.borrow();
-                (current.status, MainAction::of(&current))
-            };
-            let (main, shown, item) = (app.clone(), Arc::clone(&shown), main_item.clone());
+            let current = snapshot.borrow().status;
+            let (main, shown) = (app.clone(), Arc::clone(&shown));
             // The tray icon is not thread-safe, and reading the monitor from here would block
             // this worker on the main thread: both happen there.
             if app
-                .run_on_main_thread(move || refresh(&main, &item, status, action, &shown))
+                .run_on_main_thread(move || refresh(&main, current, &shown))
                 .is_err()
             {
                 return;
@@ -163,11 +167,34 @@ pub fn create<R: Runtime>(
     Ok(())
 }
 
-/// Does what the menu item `id` names, as the engine stands in `snapshot`. Main thread only.
-fn on_menu<R: Runtime>(app: &AppHandle<R>, id: &str, snapshot: &watch::Receiver<Snapshot>) {
+/// Shows the menu, its first item offering what the engine needs now. Main thread only.
+// Set only here, before the menu opens: an item changed while it is open could still read
+// as before, and a click on it would do something else than it says.
+fn open_menu<R: Runtime>(
+    tray: &TrayIcon<R>,
+    main: &MainItem<R>,
+    snapshot: &watch::Receiver<Snapshot>,
+) {
+    let action = MainAction::of(&snapshot.borrow());
+    {
+        let mut offered = main.offered.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(error) = main.item.set_text(action.label()) {
+            eprintln!("could not set the tray menu: {error}");
+            return;
+        }
+        *offered = action;
+    }
+    // The menu runs its own message loop until it closes; the click arrives after the lock.
+    if let Err(error) = tray.show_menu() {
+        eprintln!("could not open the tray menu: {error}");
+    }
+}
+
+/// Does what the menu item `id` names; the first item, what it offered. Main thread only.
+fn on_menu<R: Runtime>(app: &AppHandle<R>, id: &str, main: &MainItem<R>) {
     match id {
         MAIN_ITEM => {
-            let action = MainAction::of(&snapshot.borrow());
+            let action = *main.offered.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(engine) = app.try_state::<Engine>() else {
                 return;
             };
@@ -187,40 +214,27 @@ fn on_menu<R: Runtime>(app: &AppHandle<R>, id: &str, snapshot: &watch::Receiver<
 /// Opens `window`, or brings it forward, off the main thread.
 fn open_window<R: Runtime>(app: &AppHandle<R>, window: &'static AppWindow) {
     let app = app.clone();
-    // Creating a webview window on the main thread, where menu events arrive, deadlocks.
-    async_runtime::spawn(async move {
+    // Creating a webview window on the main thread, where menu events arrive, deadlocks; it
+    // blocks until the window is built, so not on a worker of the async runtime either.
+    async_runtime::spawn_blocking(move || {
         if let Err(error) = app_windows::open(&app, window) {
             eprintln!("could not open the {} window: {error}", window.label);
         }
     });
 }
 
-/// Shows the icon for `status` and the label for `action` where they differ from those
-/// `shown`. Main thread only.
-fn refresh<R: Runtime>(
-    app: &AppHandle<R>,
-    main_item: &MenuItem<R>,
-    status: Status,
-    action: MainAction,
-    shown: &Mutex<Shown>,
-) {
+/// Shows the icon for `status` if it differs from the one `shown`. Main thread only.
+fn refresh<R: Runtime>(app: &AppHandle<R>, status: Status, shown: &Mutex<Look>) {
     let next = look(app, status);
     let mut shown = shown.lock().unwrap_or_else(PoisonError::into_inner);
-    if shown.action != action {
-        match main_item.set_text(action.label()) {
-            Ok(()) => shown.action = action,
-            // Not recorded as shown, so the next poll tries again.
-            Err(error) => eprintln!("could not update the tray menu: {error}"),
-        }
-    }
-    if shown.look == next {
+    if *shown == next {
         return;
     }
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
     match icon(next).and_then(|image| tray.set_icon(Some(image))) {
-        Ok(()) => shown.look = next,
+        Ok(()) => *shown = next,
         // Not recorded as shown, so the next poll tries again.
         Err(error) => eprintln!("could not update the tray icon: {error}"),
     }
