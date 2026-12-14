@@ -290,9 +290,13 @@ pub async fn confirm_owner(
         .ok_or(TokenCheckError::Internal)?;
     // Before the engine starts: it reads updates too.
     watch.stop();
-    let (offset, connection) = watch.search().as_ref().map_or((None, None), |search| {
-        (search.offset(), search.connection_of(user.id).cloned())
-    });
+    let (offset, connection) = watch
+        .search()
+        .as_ref()
+        .filter(|search| search.bot() == token.bot())
+        .map_or((None, None), |search| {
+            (search.offset(), search.connection_of(user.id).cloned())
+        });
     let file = StateFile::in_app_data()?;
     let owner = match setup::bind(&file, token.bot(), &user, offset, connection) {
         Ok(owner) => owner,
@@ -350,14 +354,25 @@ pub async fn open_bot() -> Result<(), TokenCheckError> {
 ///
 /// # Errors
 ///
-/// A [`TokenCheckError`] if no token is stored, the state cannot be read, or Telegram does
-/// not answer.
+/// A [`TokenCheckError`] if no token is stored, the state cannot be read, Telegram does not
+/// answer, or, while no connection is known, the engine cannot hear Telegram.
 #[tauri::command]
-pub async fn check_business() -> Result<BusinessCheck, TokenCheckError> {
+pub async fn check_business(app: AppHandle) -> Result<BusinessCheck, TokenCheckError> {
     let token = stored_token()?;
     let state = StateFile::in_app_data()?.load()?;
     if state.bot != Some(token.bot()) {
         return Ok(BusinessCheck::of(None));
+    }
+    if state.business.is_none()
+        && let Some(engine) = app.try_state::<Engine>()
+    {
+        let problem = engine.snapshot().borrow().problem;
+        // A new connection comes only through the engine's reads: "No" would hide why.
+        if let Some(error) = problem.and_then(TokenCheckError::of_engine) {
+            // Reads again at once instead of after the engine's own wait.
+            engine.retry();
+            return Err(error);
+        }
     }
     setup::check_business(&Bot::new(&token)?, &state).await
 }

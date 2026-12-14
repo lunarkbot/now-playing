@@ -72,6 +72,21 @@ impl From<TelegramError> for TokenCheckError {
     }
 }
 
+impl TokenCheckError {
+    /// Why the engine, with no connection known, cannot hear of one: only its reads bring
+    /// it. The Business problems need a connection, so they never stand in the way.
+    #[must_use]
+    pub fn of_engine(problem: Problem) -> Option<Self> {
+        match problem {
+            Problem::Internal => Some(Self::Internal),
+            Problem::TokenRejected => Some(Self::Rejected),
+            Problem::Offline => Some(Self::Offline),
+            Problem::Refused => Some(Self::Refused),
+            Problem::BusinessDisconnected | Problem::NoBioRight => None,
+        }
+    }
+}
+
 impl From<StateError> for TokenCheckError {
     fn from(_: StateError) -> Self {
         Self::Internal
@@ -596,6 +611,27 @@ mod tests {
                 "ready": false,
             })
         );
+    }
+
+    #[test]
+    fn only_an_engine_cut_off_from_telegram_blocks_the_business_check() {
+        assert_eq!(
+            TokenCheckError::of_engine(Problem::Offline),
+            Some(TokenCheckError::Offline)
+        );
+        assert_eq!(
+            TokenCheckError::of_engine(Problem::TokenRejected),
+            Some(TokenCheckError::Rejected)
+        );
+        assert_eq!(
+            TokenCheckError::of_engine(Problem::Refused),
+            Some(TokenCheckError::Refused)
+        );
+        assert_eq!(
+            TokenCheckError::of_engine(Problem::BusinessDisconnected),
+            None
+        );
+        assert_eq!(TokenCheckError::of_engine(Problem::NoBioRight), None);
     }
 
     #[test]
