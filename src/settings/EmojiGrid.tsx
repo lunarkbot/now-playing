@@ -1,10 +1,15 @@
-import { convertFileSrc } from '@tauri-apps/api/core';
+import type { AnimationItem } from 'lottie-web/build/player/lottie_light';
 import { Check, Smile, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button.tsx';
 import { cn } from '@/lib/utils.ts';
 
+import {
+    type EmojiAnimation,
+    loadAnimation,
+    pictureUrl,
+} from './emojiFiles.ts';
 import { isChosen, type Settings } from './settings.ts';
 import {
     removeEmoji,
@@ -12,9 +17,6 @@ import {
     setEmojiPicked,
     setFixedEmoji,
 } from './useSettings.ts';
-
-/** The protocol Rust serves emoji pictures on: `SCHEME` in `src-tauri/src/emoji_pictures.rs`. */
-const PICTURES = 'emoji';
 
 /**
  * The emoji set as tiles: a click chooses an emoji, another click leaves it out. With
@@ -113,16 +115,20 @@ function EmojiTile({
     );
 }
 
-/** The emoji's picture, served by Rust; the stand-in shows until it loads, or if it cannot. */
+/** The emoji as it moves, else its picture; the stand-in shows until either is drawn. */
 function EmojiPicture({ id }: { id: string }) {
-    // The id whose picture loaded: another id shows the stand-in until its own picture does.
+    // The ids whose picture loaded and whose video plays: another id starts over.
     const [loaded, setLoaded] = useState<string | null>(null);
-    const shown = loaded === id;
+    const [playing, setPlaying] = useState<string | null>(null);
+    const animation = useAnimation(id);
+    // A Lottie animation is drawn as soon as it is given.
+    const moving = animation?.kind === 'lottie' || playing === id;
+    const shown = moving || loaded === id;
     return (
         <span className="relative flex size-9 items-center justify-center">
             {!shown && <Smile className="size-1/2" />}
             <img
-                src={convertFileSrc(id, PICTURES)}
+                src={pictureUrl(id)}
                 alt=""
                 draggable={false}
                 onLoad={() => {
@@ -133,11 +139,76 @@ function EmojiPicture({ id }: { id: string }) {
                 }}
                 className={cn(
                     'absolute inset-0 size-full',
-                    !shown && 'invisible',
+                    (moving || loaded !== id) && 'invisible',
                 )}
             />
+            {animation?.kind === 'video' && (
+                <video
+                    key={animation.url}
+                    src={animation.url}
+                    autoPlay
+                    loop
+                    muted
+                    playsInline
+                    onPlaying={() => {
+                        setPlaying(id);
+                    }}
+                    className="absolute inset-0 size-full"
+                />
+            )}
+            {animation?.kind === 'lottie' && (
+                <LottiePlayer data={animation.data} />
+            )}
         </span>
     );
+}
+
+/** The animation of emoji `id` once loaded; `null` until then, and for one that does not move. */
+function useAnimation(id: string): EmojiAnimation | null {
+    const [found, setFound] = useState<{
+        id: string;
+        animation: EmojiAnimation | null;
+    } | null>(null);
+    useEffect(() => {
+        let live = true;
+        void loadAnimation(id).then((animation) => {
+            if (live) {
+                setFound({ id, animation });
+            }
+        });
+        return () => {
+            live = false;
+        };
+    }, [id]);
+    return found?.id === id ? found.animation : null;
+}
+
+/** Plays a Lottie animation; the player loads with the first one shown. */
+function LottiePlayer({ data }: { data: Record<string, unknown> }) {
+    const box = useRef<HTMLSpanElement>(null);
+    useEffect(() => {
+        let player: AnimationItem | null = null;
+        let live = true;
+        void import('lottie-web/build/player/lottie_light').then(
+            ({ default: lottie }) => {
+                const container = box.current;
+                if (live && container !== null) {
+                    player = lottie.loadAnimation({
+                        container,
+                        renderer: 'svg',
+                        loop: true,
+                        autoplay: true,
+                        animationData: data,
+                    });
+                }
+            },
+        );
+        return () => {
+            live = false;
+            player?.destroy();
+        };
+    }, [data]);
+    return <span ref={box} className="absolute inset-0 size-full" />;
 }
 
 /** "Select all" and "Clear all", for the random modes. */
