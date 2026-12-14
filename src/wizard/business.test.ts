@@ -7,6 +7,7 @@ const SENT = {
     active: true,
     canEditBio: true,
     reachesChats: false,
+    transfersStars: false,
     ready: true,
 };
 
@@ -18,6 +19,7 @@ describe('parseBusinessCheck', () => {
     it.each([
         ['null', null],
         ['ready missing', { ...SENT, ready: undefined }],
+        ['transfersStars missing', { ...SENT, transfersStars: undefined }],
         ['active as a string', { ...SENT, active: 'yes' }],
     ])('refuses %s', (_, value) => {
         expect(parseBusinessCheck(value)).toBeInstanceOf(Error);

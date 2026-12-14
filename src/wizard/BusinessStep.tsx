@@ -101,6 +101,13 @@ export function BusinessStep({
                         Allow <b className="font-semibold">Edit bio</b> and
                         nothing else.
                     </Instruction>
+                    <Instruction number={5}>
+                        <b className="font-semibold">Manage Messages</b> (all
+                        but Read Messages, which stays on) and{' '}
+                        <b className="font-semibold">Transfer Stars</b> must be
+                        off: the wizard checks them and won't continue until
+                        they are.
+                    </Instruction>
                 </ol>
                 <div className="rounded-lg border border-border bg-card">
                     <Row
@@ -121,6 +128,15 @@ export function BusinessStep({
                         label="Access to chats"
                         passes={
                             check === null ? undefined : !check.reachesChats
+                        }
+                        yes="None"
+                        no="Allowed"
+                        checking={checking}
+                    />
+                    <Row
+                        label="Transfer of Stars"
+                        passes={
+                            check === null ? undefined : !check.transfersStars
                         }
                         yes="None"
                         no="Allowed"

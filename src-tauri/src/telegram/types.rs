@@ -168,7 +168,8 @@ pub struct BusinessConnection {
     pub is_enabled: bool,
 }
 
-/// The rights of a business bot that the app reads: the bio and the four message rights.
+/// The rights of a business bot that the app reads: the bio, the four message rights and
+/// the transfer of Stars.
 // Telegram omits a right the bot does not hold instead of sending `false`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -183,6 +184,8 @@ pub struct BusinessBotRights {
     pub can_delete_all_messages: bool,
     /// May change the account's bio.
     pub can_edit_bio: bool,
+    /// May send the account's Stars away.
+    pub can_transfer_stars: bool,
 }
 
 impl BusinessBotRights {
@@ -387,7 +390,7 @@ mod tests {
                 "can_transfer_stars":true,"can_manage_stories":true}"#,
         );
         assert!(rights.reach_chats());
-        assert!(rights.can_edit_bio);
+        assert!(rights.can_edit_bio && rights.can_transfer_stars);
     }
 
     #[test]

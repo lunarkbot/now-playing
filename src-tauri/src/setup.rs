@@ -316,10 +316,12 @@ pub struct BusinessCheck {
     pub active: bool,
     /// The bot may edit the bio.
     pub can_edit_bio: bool,
-    /// The bot may act in the owner's chats; the step asks for none of it.
+    /// The bot may act in the owner's chats; the step allows none of it.
     pub reaches_chats: bool,
-    /// The step's check passes: active, with the bio right and no message right. "Read
-    /// messages", which Telegram keeps on, has no field, so none of the four is the minimum.
+    /// The bot may send the owner's Stars away; the step does not allow it.
+    pub transfers_stars: bool,
+    /// The step's check passes: active, with the bio right, no message right and no
+    /// transfer of Stars. "Read messages", which Telegram keeps on, has no field.
     pub ready: bool,
 }
 
@@ -335,7 +337,11 @@ impl BusinessCheck {
             active,
             can_edit_bio: rights.can_edit_bio,
             reaches_chats: rights.reach_chats(),
-            ready: active && rights.can_edit_bio && !rights.reach_chats(),
+            transfers_stars: rights.can_transfer_stars,
+            ready: active
+                && rights.can_edit_bio
+                && !rights.reach_chats()
+                && !rights.can_transfer_stars,
         }
     }
 }
@@ -536,6 +542,7 @@ mod tests {
                 active: true,
                 can_edit_bio: true,
                 reaches_chats: false,
+                transfers_stars: false,
                 ready: true,
             }
         );
@@ -546,6 +553,13 @@ mod tests {
         });
         let reaching = BusinessCheck::of(Some(&connection(42, chats, true)));
         assert!(reaching.reaches_chats && !reaching.ready);
+        let stars = Some(BusinessBotRights {
+            can_edit_bio: true,
+            can_transfer_stars: true,
+            ..BusinessBotRights::default()
+        });
+        let paying = BusinessCheck::of(Some(&connection(42, stars, true)));
+        assert!(paying.transfers_stars && !paying.ready);
     }
 
     #[test]
@@ -608,6 +622,7 @@ mod tests {
                 "active": false,
                 "canEditBio": false,
                 "reachesChats": false,
+                "transfersStars": false,
                 "ready": false,
             })
         );
