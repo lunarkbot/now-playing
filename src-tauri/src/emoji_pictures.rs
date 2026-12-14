@@ -144,11 +144,13 @@ async fn animation(
     if let Some(animation) = read_animation(&kept) {
         return Ok(animation);
     }
-    let bytes = fetched.await?.unwrap_or_default();
-    let served = if bytes.is_empty() {
-        None
-    } else {
-        Some(playable(&bytes).ok_or(PictureError::NotAPicture)?)
+    // Kept as fetched; an empty file stands for an emoji that does not move.
+    let (bytes, served) = match fetched.await? {
+        None => (Vec::new(), None),
+        Some(bytes) => {
+            let served = playable(&bytes).ok_or(PictureError::NotAPicture)?;
+            (bytes, Some(served))
+        }
     };
     if let Err(error) = keep(dir, &kept, &bytes) {
         eprintln!(
@@ -186,8 +188,15 @@ fn playable(bytes: &[u8]) -> Option<Served> {
     if json.len() as u64 > MAX_LOTTIE_BYTES {
         return None;
     }
-    serde_json::from_slice::<serde::de::IgnoredAny>(&json).ok()?;
+    serde_json::from_slice::<Lottie>(&json).ok()?;
     Some((json, "application/json"))
+}
+
+/// What makes JSON a Lottie animation the player can open: its layers.
+#[derive(serde::Deserialize)]
+struct Lottie {
+    #[expect(dead_code, reason = "read only to prove the field is there")]
+    layers: Vec<serde::de::IgnoredAny>,
 }
 
 fn read_kept(path: &Path) -> Option<(Vec<u8>, &'static str)> {
@@ -405,11 +414,13 @@ mod tests {
     #[test]
     fn nothing_else_plays() {
         assert_eq!(playable(&gzip(b"not json")), None);
+        assert_eq!(playable(&gzip(br#"{"ok":false}"#)), None, "JSON, no Lottie");
+        assert_eq!(playable(&gzip(b"[]")), None, "JSON, no Lottie");
         assert_eq!(playable(WEBP), None);
         assert_eq!(playable(&[0x1F, 0x8B, 0x08, 0x00]), None, "a cut-off gzip");
         // Unpacks past the limit; cut off at it, it would still read as JSON.
         let past = usize::try_from(MAX_LOTTIE_BYTES).unwrap() + 1;
-        let bomb = gzip(format!("{{}}{}", " ".repeat(past)).as_bytes());
+        let bomb = gzip(format!(r#"{{"layers":[]}}{}"#, " ".repeat(past)).as_bytes());
         assert!(bomb.len() < 16 * 1024);
         assert_eq!(playable(&bomb), None);
     }
@@ -426,15 +437,18 @@ mod tests {
     #[tokio::test]
     async fn a_fetched_animation_is_kept_and_anything_else_is_not() {
         let dir = scratch("animation");
-        let refused = animation(&dir, &id(), async { Ok(Some(WEBP.to_vec())) }).await;
-        assert!(
-            matches!(refused, Err(PictureError::NotAPicture)),
-            "{refused:?}"
-        );
-        assert!(
-            !dir.join(format!("{ID}{ANIMATION}")).exists(),
-            "kept what plays not"
-        );
+        // An empty download is no emoji that does not move.
+        for unplayable in [WEBP.to_vec(), Vec::new()] {
+            let refused = animation(&dir, &id(), async { Ok(Some(unplayable)) }).await;
+            assert!(
+                matches!(refused, Err(PictureError::NotAPicture)),
+                "{refused:?}"
+            );
+            assert!(
+                !dir.join(format!("{ID}{ANIMATION}")).exists(),
+                "kept what plays not"
+            );
+        }
 
         let played = animation(&dir, &id(), async { Ok(Some(WEBM.to_vec())) }).await;
         assert_eq!(played.unwrap(), Some((WEBM.to_vec(), "video/webm")));
