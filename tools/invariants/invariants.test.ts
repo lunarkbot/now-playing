@@ -492,8 +492,14 @@ describe('the repository', async () => {
 
     it('reads the files the checks are meant to read', () => {
         // A walk that finds nothing would pass every check below.
-        expect(files.map((file) => file.path)).toContain(
-            'src-tauri/src/lib.rs',
+        expect(files.map((file) => file.path)).toEqual(
+            expect.arrayContaining([
+                'src-tauri/src/lib.rs',
+                'src/index.css',
+                'mini-app/src/style.css',
+                'mini-app/privacy/index.html',
+                'src-tauri/msix/AppxManifest.xml',
+            ]),
         );
         expect(capabilities.length).toBeGreaterThan(0);
         expect(namedHosts(files).map(({ host }) => host)).toEqual(
