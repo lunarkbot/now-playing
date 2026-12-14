@@ -10,9 +10,9 @@ export interface BusinessCheck {
     readonly canEditBio: boolean;
     /** The bot may act in the owner's chats; the step allows none of it. */
     readonly reachesChats: boolean;
-    /** The bot may send the owner's Stars away; the step does not allow it. */
-    readonly transfersStars: boolean;
-    /** The step's check passes: active, the bio right, no chat access, no Stars transfer. */
+    /** The bot may spend the owner's Stars or give their gifts away; the step does not allow it. */
+    readonly movesStarsOrGifts: boolean;
+    /** The step's check passes: active, the bio right, no chat access, nothing that moves Stars or gifts. */
     readonly ready: boolean;
 }
 
@@ -21,19 +21,20 @@ export function parseBusinessCheck(value: unknown): BusinessCheck | Error {
     if (!isRecord(value)) {
         return new Error('the Business check is not an object');
     }
-    const { active, canEditBio, reachesChats, transfersStars, ready } = value;
+    const { active, canEditBio, reachesChats, movesStarsOrGifts, ready } =
+        value;
     if (
         typeof active !== 'boolean' ||
         typeof canEditBio !== 'boolean' ||
         typeof reachesChats !== 'boolean' ||
-        typeof transfersStars !== 'boolean' ||
+        typeof movesStarsOrGifts !== 'boolean' ||
         typeof ready !== 'boolean'
     ) {
         return new Error(
-            'the Business check needs boolean active, canEditBio, reachesChats, transfersStars and ready',
+            'the Business check needs boolean active, canEditBio, reachesChats, movesStarsOrGifts and ready',
         );
     }
-    return { active, canEditBio, reachesChats, transfersStars, ready };
+    return { active, canEditBio, reachesChats, movesStarsOrGifts, ready };
 }
 
 /** Asks Telegram for the owner's Business connection as it is now. */

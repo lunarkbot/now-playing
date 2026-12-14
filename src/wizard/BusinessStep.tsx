@@ -103,10 +103,13 @@ export function BusinessStep({
                     </Instruction>
                     <Instruction number={5}>
                         <b className="font-semibold">Manage Messages</b> (all
-                        but Read Messages, which stays on) and{' '}
-                        <b className="font-semibold">Transfer Stars</b> must be
-                        off: the wizard checks them and won't continue until
-                        they are.
+                        but Read Messages, which stays on),{' '}
+                        <b className="font-semibold">Transfer Stars</b> and{' '}
+                        <b className="font-semibold">
+                            Transfer and Upgrade Gifts
+                        </b>{' '}
+                        must be off: the wizard checks them and won't continue
+                        until they are.
                     </Instruction>
                 </ol>
                 <div className="rounded-lg border border-border bg-card">
@@ -134,9 +137,11 @@ export function BusinessStep({
                         checking={checking}
                     />
                     <Row
-                        label="Transfer of Stars"
+                        label="Transfer of Stars and gifts"
                         passes={
-                            check === null ? undefined : !check.transfersStars
+                            check === null
+                                ? undefined
+                                : !check.movesStarsOrGifts
                         }
                         yes="None"
                         no="Allowed"

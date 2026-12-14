@@ -318,10 +318,10 @@ pub struct BusinessCheck {
     pub can_edit_bio: bool,
     /// The bot may act in the owner's chats; the step allows none of it.
     pub reaches_chats: bool,
-    /// The bot may send the owner's Stars away; the step does not allow it.
-    pub transfers_stars: bool,
-    /// The step's check passes: active, with the bio right, no message right and no
-    /// transfer of Stars. "Read messages", which Telegram keeps on, has no field.
+    /// The bot may spend the owner's Stars or give their gifts away; the step does not allow it.
+    pub moves_stars_or_gifts: bool,
+    /// The step's check passes: active, with the bio right, no message right and nothing
+    /// that moves Stars or gifts. "Read messages", which Telegram keeps on, has no field.
     pub ready: bool,
 }
 
@@ -337,11 +337,11 @@ impl BusinessCheck {
             active,
             can_edit_bio: rights.can_edit_bio,
             reaches_chats: rights.reach_chats(),
-            transfers_stars: rights.can_transfer_stars,
+            moves_stars_or_gifts: rights.move_stars_or_gifts(),
             ready: active
                 && rights.can_edit_bio
                 && !rights.reach_chats()
-                && !rights.can_transfer_stars,
+                && !rights.move_stars_or_gifts(),
         }
     }
 }
@@ -542,7 +542,7 @@ mod tests {
                 active: true,
                 can_edit_bio: true,
                 reaches_chats: false,
-                transfers_stars: false,
+                moves_stars_or_gifts: false,
                 ready: true,
             }
         );
@@ -559,7 +559,14 @@ mod tests {
             ..BusinessBotRights::default()
         });
         let paying = BusinessCheck::of(Some(&connection(42, stars, true)));
-        assert!(paying.transfers_stars && !paying.ready);
+        assert!(paying.moves_stars_or_gifts && !paying.ready);
+        let gifts = Some(BusinessBotRights {
+            can_edit_bio: true,
+            can_transfer_and_upgrade_gifts: true,
+            ..BusinessBotRights::default()
+        });
+        let giving = BusinessCheck::of(Some(&connection(42, gifts, true)));
+        assert!(giving.moves_stars_or_gifts && !giving.ready);
     }
 
     #[test]
@@ -622,7 +629,7 @@ mod tests {
                 "active": false,
                 "canEditBio": false,
                 "reachesChats": false,
-                "transfersStars": false,
+                "movesStarsOrGifts": false,
                 "ready": false,
             })
         );

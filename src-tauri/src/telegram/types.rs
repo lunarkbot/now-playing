@@ -169,7 +169,7 @@ pub struct BusinessConnection {
 }
 
 /// The rights of a business bot that the app reads: the bio, the four message rights and
-/// the transfer of Stars.
+/// the two that move Stars or gifts.
 // Telegram omits a right the bot does not hold instead of sending `false`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -186,6 +186,8 @@ pub struct BusinessBotRights {
     pub can_edit_bio: bool,
     /// May send the account's Stars away.
     pub can_transfer_stars: bool,
+    /// May give the account's gifts away and pay Stars to upgrade them.
+    pub can_transfer_and_upgrade_gifts: bool,
 }
 
 impl BusinessBotRights {
@@ -196,6 +198,12 @@ impl BusinessBotRights {
             || self.can_read_messages
             || self.can_delete_sent_messages
             || self.can_delete_all_messages
+    }
+
+    /// Whether the bot may spend the account's Stars or give its gifts away.
+    #[must_use]
+    pub fn move_stars_or_gifts(&self) -> bool {
+        self.can_transfer_stars || self.can_transfer_and_upgrade_gifts
     }
 }
 
@@ -390,7 +398,22 @@ mod tests {
                 "can_transfer_stars":true,"can_manage_stories":true}"#,
         );
         assert!(rights.reach_chats());
-        assert!(rights.can_edit_bio && rights.can_transfer_stars);
+        assert!(rights.can_edit_bio && rights.move_stars_or_gifts());
+        assert!(rights.can_transfer_stars && rights.can_transfer_and_upgrade_gifts);
+    }
+
+    #[test]
+    fn each_stars_or_gifts_right_moves_them() {
+        let stars = BusinessBotRights {
+            can_transfer_stars: true,
+            ..BusinessBotRights::default()
+        };
+        let gifts = BusinessBotRights {
+            can_transfer_and_upgrade_gifts: true,
+            ..BusinessBotRights::default()
+        };
+        assert!(stars.move_stars_or_gifts() && gifts.move_stars_or_gifts());
+        assert!(!BusinessBotRights::default().move_stars_or_gifts());
     }
 
     #[test]
