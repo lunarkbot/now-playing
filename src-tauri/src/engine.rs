@@ -278,7 +278,8 @@ async fn run(
             Some((batch, applied)) = updates.recv() => {
                 let outcome = core.apply_updates(batch);
                 let _ = applied.send(outcome.saved);
-                if outcome.granted {
+                // Unsaved, the batch comes again: thanking now would thank twice.
+                if outcome.saved && outcome.granted {
                     core.acknowledge_grant().await;
                     core.follow_playback().await;
                 }

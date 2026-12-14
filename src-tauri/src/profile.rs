@@ -298,8 +298,11 @@ pub async fn set_emoji_status(
         });
     }
     written?;
+    // Telegram takes the status only from a bot the owner allowed: proof of the grant, even
+    // one the app never heard or forgot after a mistyped emoji id was refused.
     commit(file, state, |s| {
-        s.written_emoji_status = Some(status.clone())
+        s.written_emoji_status = Some(status.clone());
+        s.emoji_status_granted = true;
     })?;
     Ok(())
 }
@@ -387,6 +390,7 @@ pub async fn restore_emoji_status(
         commit(file, state, |s| {
             s.original_emoji_status = None;
             s.written_emoji_status = None;
+            s.emoji_status_granted = false;
         })?;
         return Ok(false);
     }
@@ -784,6 +788,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(state.written_emoji_status, Some(app_status()));
+        assert!(
+            file.load().unwrap().emoji_status_granted,
+            "a status taken proves the grant"
+        );
         assert_eq!(
             file.load().unwrap().written_emoji_status,
             Some(app_status())
@@ -846,11 +854,15 @@ mod tests {
     async fn denied_restore_of_the_emoji_status_forgets_the_copy() {
         let api = fake_api::serve(&[("setUserEmojiStatus", REFUSED)]);
         let file = writable("status-denied");
-        let mut state = status_written();
+        let mut state = State {
+            emoji_status_granted: true,
+            ..status_written()
+        };
         let restored = restore_emoji_status(&api.bot, &file, &mut state).await;
         assert!(!restored.unwrap(), "nothing was put back");
         assert_eq!(state.original_emoji_status, None);
         assert_eq!(state.written_emoji_status, None);
+        assert!(!state.emoji_status_granted);
         assert_eq!(file.load().unwrap().original_emoji_status, None);
     }
 
