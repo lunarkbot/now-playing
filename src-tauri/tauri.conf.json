@@ -13,7 +13,7 @@
   "app": {
     "windows": [],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost http://emoji.localhost; img-src 'self' http://emoji.localhost; media-src http://emoji.localhost"
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost http://emoji.localhost; img-src 'self' http://emoji.localhost; media-src blob:"
     }
   },
   "bundle": {

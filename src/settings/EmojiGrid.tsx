@@ -123,14 +123,12 @@ function EmojiTile({
 
 /** The emoji as it moves, else its picture; the stand-in shows until either is drawn. */
 function EmojiPicture({ id, moves }: { id: string; moves: boolean }) {
-    // The ids whose picture loaded and whose video plays: another id starts over.
+    // The id whose picture loaded, and whose animation is drawn: another id starts over, and a
+    // player that stops or fails sets it back, so the picture shows again.
     const [loaded, setLoaded] = useState<string | null>(null);
-    const [playing, setPlaying] = useState<string | null>(null);
+    const [drawn, setDrawn] = useState<string | null>(null);
     const animation = useAnimation(id, moves);
-    // A Lottie animation is drawn as soon as it is given.
-    // A video that played stops counting once it is gone, such as when motion is turned off.
-    const moving =
-        animation !== null && (animation.kind === 'lottie' || playing === id);
+    const moving = animation !== null && drawn === id;
     const shown = moving || loaded === id;
     return (
         <span className="relative flex size-9 items-center justify-center">
@@ -151,21 +149,20 @@ function EmojiPicture({ id, moves }: { id: string; moves: boolean }) {
                 )}
             />
             {animation?.kind === 'video' && (
-                <video
-                    key={animation.url}
-                    src={animation.url}
-                    autoPlay
-                    loop
-                    muted
-                    playsInline
-                    onPlaying={() => {
-                        setPlaying(id);
-                    }}
-                    className="absolute inset-0 size-full"
+                <VideoPlayer
+                    key={id}
+                    id={id}
+                    video={animation.video}
+                    onDrawn={setDrawn}
                 />
             )}
             {animation?.kind === 'lottie' && (
-                <LottiePlayer data={animation.data} />
+                <LottiePlayer
+                    key={id}
+                    id={id}
+                    data={animation.data}
+                    onDrawn={setDrawn}
+                />
             )}
         </span>
     );
@@ -173,15 +170,16 @@ function EmojiPicture({ id, moves }: { id: string; moves: boolean }) {
 
 /**
  * The animation of emoji `id` once loaded; `null` until then, for one that does not move,
- * and while `wanted` is off, which loads none.
+ * and while `wanted` is off, which loads none. One already loaded is not loaded again.
  */
 function useAnimation(id: string, wanted: boolean): EmojiAnimation | null {
     const [found, setFound] = useState<{
         id: string;
         animation: EmojiAnimation | null;
     } | null>(null);
+    const known = found?.id === id;
     useEffect(() => {
-        if (!wanted) {
+        if (!wanted || known) {
             return;
         }
         let live = true;
@@ -193,35 +191,106 @@ function useAnimation(id: string, wanted: boolean): EmojiAnimation | null {
         return () => {
             live = false;
         };
-    }, [id, wanted]);
-    return wanted && found?.id === id ? found.animation : null;
+    }, [id, wanted, known]);
+    return wanted && known ? found.animation : null;
+}
+
+/** What a player reports: the id once its first frame is drawn, `null` once it is not. */
+type OnDrawn = (id: string | null) => void;
+
+/** Plays a video from memory, looping. */
+function VideoPlayer({
+    id,
+    video,
+    onDrawn,
+}: {
+    id: string;
+    video: Blob;
+    onDrawn: OnDrawn;
+}) {
+    const element = useRef<HTMLVideoElement>(null);
+    useEffect(() => {
+        const player = element.current;
+        if (player === null) {
+            return;
+        }
+        const url = URL.createObjectURL(video);
+        player.src = url;
+        return () => {
+            player.removeAttribute('src');
+            URL.revokeObjectURL(url);
+            onDrawn(null);
+        };
+    }, [video, onDrawn]);
+    return (
+        <video
+            ref={element}
+            autoPlay
+            loop
+            muted
+            playsInline
+            onPlaying={() => {
+                onDrawn(id);
+            }}
+            onError={() => {
+                onDrawn(null);
+            }}
+            className="absolute inset-0 size-full"
+        />
+    );
 }
 
 /** Plays a Lottie animation; the player loads with the first one shown. */
-function LottiePlayer({ data }: { data: Record<string, unknown> }) {
+function LottiePlayer({
+    id,
+    data,
+    onDrawn,
+}: {
+    id: string;
+    data: Record<string, unknown>;
+    onDrawn: OnDrawn;
+}) {
     const box = useRef<HTMLSpanElement>(null);
     useEffect(() => {
         let player: AnimationItem | null = null;
         let live = true;
-        void import('lottie-web/build/player/lottie_light').then(
-            ({ default: lottie }) => {
+        import('lottie-web/build/player/lottie_light')
+            .then(({ default: lottie }) => {
                 const container = box.current;
-                if (live && container !== null) {
-                    player = lottie.loadAnimation({
-                        container,
-                        renderer: 'svg',
-                        loop: true,
-                        autoplay: true,
-                        animationData: data,
+                if (!live || container === null) {
+                    return;
+                }
+                const opened = lottie.loadAnimation({
+                    container,
+                    renderer: 'svg',
+                    loop: true,
+                    autoplay: true,
+                    animationData: data,
+                });
+                player = opened;
+                const failed = () => {
+                    onDrawn(null);
+                };
+                opened.addEventListener('data_failed', failed);
+                opened.addEventListener('error', failed);
+                if (opened.isLoaded) {
+                    onDrawn(id);
+                } else {
+                    opened.addEventListener('DOMLoaded', () => {
+                        onDrawn(id);
                     });
                 }
-            },
-        );
+            })
+            .catch((error: unknown) => {
+                // The picture stays.
+                console.error(`Could not play emoji ${id}:`, error);
+            });
         return () => {
             live = false;
             player?.destroy();
+            onDrawn(null);
         };
-    }, [data]);
+    }, [id, data, onDrawn]);
     return <span ref={box} className="absolute inset-0 size-full" />;
 }
 

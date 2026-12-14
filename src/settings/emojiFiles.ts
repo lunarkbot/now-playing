@@ -12,7 +12,7 @@ export function pictureUrl(id: string): string {
 
 /** How emoji `id` moves: a video to play, or the Lottie animation a TGS holds. */
 export type EmojiAnimation =
-    | { readonly kind: 'video'; readonly url: string }
+    | { readonly kind: 'video'; readonly video: Blob }
     | { readonly kind: 'lottie'; readonly data: Record<string, unknown> };
 
 /** The animation of emoji `id`; `null` for one that does not move or cannot be had. */
@@ -27,13 +27,15 @@ export async function loadAnimation(
             return null;
         }
         switch (response.headers.get('Content-Type')) {
+            // Played from memory: the protocol answers no ranges, which a looping video seeks by.
             case 'video/webm':
-                // The video element loads it again by its address.
-                void response.body?.cancel();
-                return { kind: 'video', url };
+                return { kind: 'video', video: await response.blob() };
             case 'application/json': {
                 const data: unknown = await response.json();
-                return isRecord(data) ? { kind: 'lottie', data } : null;
+                // The player reads the layers before anything else, and throws without them.
+                return isRecord(data) && Array.isArray(data['layers'])
+                    ? { kind: 'lottie', data }
+                    : null;
             }
             default:
                 return null;

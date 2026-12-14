@@ -29,12 +29,13 @@ describe('loadAnimation', () => {
         );
     });
 
-    it('plays a WebM by its address', async () => {
+    it('plays a WebM from memory', async () => {
         answer(200, 'video/webm', 'webm');
-        expect(await loadAnimation('1')).toEqual({
-            kind: 'video',
-            url: 'http://emoji.localhost/1.animation',
-        });
+        const animation = await loadAnimation('1');
+        expect(animation?.kind).toBe('video');
+        if (animation?.kind === 'video') {
+            expect(await animation.video.text()).toBe('webm');
+        }
     });
 
     it('reads a Lottie animation', async () => {
@@ -49,6 +50,8 @@ describe('loadAnimation', () => {
         answer(404, null, '');
         expect(await loadAnimation('1')).toBeNull();
         answer(200, 'application/json', '[1, 2]');
+        expect(await loadAnimation('1')).toBeNull();
+        answer(200, 'application/json', '{"ok":false}');
         expect(await loadAnimation('1')).toBeNull();
         answer(200, 'image/webp', 'RIFF');
         expect(await loadAnimation('1')).toBeNull();
