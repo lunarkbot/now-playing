@@ -240,7 +240,9 @@ impl ChatFullInfo {
 pub struct Sticker {
     /// The sticker's own file: WebP, or TGS when animated, or WebM when a video.
     pub file_id: String,
+    /// The sticker is a TGS animation.
     pub is_animated: bool,
+    /// The sticker is a WebM video.
     pub is_video: bool,
     /// A still picture of it, which an animated or a video sticker may have.
     pub thumbnail: Option<PhotoSize>,
@@ -265,6 +267,7 @@ impl Sticker {
 /// One size of a picture.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct PhotoSize {
+    /// The file to download it with.
     pub file_id: String,
 }
 

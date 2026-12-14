@@ -264,7 +264,7 @@ impl Bot {
     /// A [`TelegramError`] if the download fails or Telegram refuses it, or
     /// [`TelegramError::TooLarge`] past [`MAX_DOWNLOAD_BYTES`].
     pub async fn download(&self, file_path: &str) -> Result<Vec<u8>, TelegramError> {
-        let response = self
+        let mut response = self
             .http
             .get(format!("{}/{file_path}", self.files))
             .timeout(REQUEST_TIMEOUT)
@@ -286,11 +286,15 @@ impl Bot {
         {
             return Err(TelegramError::TooLarge);
         }
-        let body = response.bytes().await.map_err(TelegramError::transport)?;
-        if body.len() > MAX_DOWNLOAD_BYTES {
-            return Err(TelegramError::TooLarge);
+        // Read piece by piece: without a length given, the limit is all that ends the body.
+        let mut body = Vec::new();
+        while let Some(piece) = response.chunk().await.map_err(TelegramError::transport)? {
+            if body.len() + piece.len() > MAX_DOWNLOAD_BYTES {
+                return Err(TelegramError::TooLarge);
+            }
+            body.extend_from_slice(&piece);
         }
-        Ok(body.to_vec())
+        Ok(body)
     }
 
     /// Sends a text message to the user in the private chat with the bot, with a keyboard
@@ -532,6 +536,62 @@ mod tests {
     fn non_json_body_is_malformed() {
         let error = parse_response::<bool>("getChat", b"<html>Bad Gateway</html>").unwrap_err();
         assert!(matches!(error, TelegramError::Malformed(_)));
+    }
+
+    /// Answers one request with `head` and then `body`, written as it is.
+    fn serve_once(head: String, body: Vec<u8>) -> Bot {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let api = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = api.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = api.accept().unwrap();
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request).unwrap();
+            stream.write_all(head.as_bytes()).unwrap();
+            // The client may hang up once it has seen enough.
+            let _ = stream.write_all(&body);
+        });
+        Bot::with_origin(&format!("http://127.0.0.1:{port}"), "1:fake").unwrap()
+    }
+
+    #[tokio::test]
+    async fn download_refused_by_its_status_is_an_error() {
+        let bot = serve_once(
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n".to_owned(),
+            b"{}".to_vec(),
+        );
+        let error = bot.download("stickers/gone.webp").await.unwrap_err();
+        assert!(
+            matches!(
+                error,
+                TelegramError::Api {
+                    method: "download",
+                    code: 404,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn download_past_the_limit_is_refused_with_a_length_or_without() {
+        let large = MAX_DOWNLOAD_BYTES + 1;
+        let told = serve_once(
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {large}\r\nConnection: close\r\n\r\n"),
+            Vec::new(),
+        );
+        let error = told.download("stickers/large.webp").await.unwrap_err();
+        assert!(matches!(error, TelegramError::TooLarge), "{error:?}");
+
+        let untold = serve_once(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_owned(),
+            vec![0; large],
+        );
+        let error = untold.download("stickers/large.webp").await.unwrap_err();
+        assert!(matches!(error, TelegramError::TooLarge), "{error:?}");
     }
 
     #[tokio::test]
