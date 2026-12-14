@@ -3,6 +3,7 @@ import { Check, Smile, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button.tsx';
+import { useReducedMotion } from '@/lib/useReducedMotion.ts';
 import { cn } from '@/lib/utils.ts';
 
 import {
@@ -30,6 +31,8 @@ export function EmojiGrid({
     removable: boolean;
 }) {
     const fixed = settings.emojiMode === 'fixed';
+    // Windows' "Animation effects" off: every tile shows its still picture.
+    const still = useReducedMotion();
     return (
         <div
             role="group"
@@ -46,6 +49,7 @@ export function EmojiGrid({
                             : `Pick emoji ${emoji.id}`
                     }
                     chosen={isChosen(settings, emoji.id, emoji.picked)}
+                    moves={!still}
                     removable={removable}
                     onChosenChange={(on) => {
                         if (fixed) {
@@ -64,12 +68,14 @@ function EmojiTile({
     id,
     label,
     chosen,
+    moves,
     removable,
     onChosenChange,
 }: {
     id: string;
     label: string;
     chosen: boolean;
+    moves: boolean;
     removable: boolean;
     onChosenChange: (chosen: boolean) => void;
 }) {
@@ -91,7 +97,7 @@ function EmojiTile({
                         : 'border border-border bg-secondary text-foreground hover:bg-accent',
                 )}
             >
-                <EmojiPicture id={id} />
+                <EmojiPicture id={id} moves={moves} />
             </button>
             {chosen && (
                 <span className="pointer-events-none absolute -top-1.5 -right-1.5 flex size-[18px] items-center justify-center rounded-full border-2 border-layer bg-primary text-primary-foreground">
@@ -116,13 +122,15 @@ function EmojiTile({
 }
 
 /** The emoji as it moves, else its picture; the stand-in shows until either is drawn. */
-function EmojiPicture({ id }: { id: string }) {
+function EmojiPicture({ id, moves }: { id: string; moves: boolean }) {
     // The ids whose picture loaded and whose video plays: another id starts over.
     const [loaded, setLoaded] = useState<string | null>(null);
     const [playing, setPlaying] = useState<string | null>(null);
-    const animation = useAnimation(id);
+    const animation = useAnimation(id, moves);
     // A Lottie animation is drawn as soon as it is given.
-    const moving = animation?.kind === 'lottie' || playing === id;
+    // A video that played stops counting once it is gone, such as when motion is turned off.
+    const moving =
+        animation !== null && (animation.kind === 'lottie' || playing === id);
     const shown = moving || loaded === id;
     return (
         <span className="relative flex size-9 items-center justify-center">
@@ -163,13 +171,19 @@ function EmojiPicture({ id }: { id: string }) {
     );
 }
 
-/** The animation of emoji `id` once loaded; `null` until then, and for one that does not move. */
-function useAnimation(id: string): EmojiAnimation | null {
+/**
+ * The animation of emoji `id` once loaded; `null` until then, for one that does not move,
+ * and while `wanted` is off, which loads none.
+ */
+function useAnimation(id: string, wanted: boolean): EmojiAnimation | null {
     const [found, setFound] = useState<{
         id: string;
         animation: EmojiAnimation | null;
     } | null>(null);
     useEffect(() => {
+        if (!wanted) {
+            return;
+        }
         let live = true;
         void loadAnimation(id).then((animation) => {
             if (live) {
@@ -179,8 +193,8 @@ function useAnimation(id: string): EmojiAnimation | null {
         return () => {
             live = false;
         };
-    }, [id]);
-    return found?.id === id ? found.animation : null;
+    }, [id, wanted]);
+    return wanted && found?.id === id ? found.animation : null;
 }
 
 /** Plays a Lottie animation; the player loads with the first one shown. */
