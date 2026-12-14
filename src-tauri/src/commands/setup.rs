@@ -11,7 +11,6 @@ use crate::app_windows;
 use crate::emoji_access;
 use crate::engine::{Engine, ForgetError};
 use crate::listening::retry_delay;
-use crate::profile::ProfileError;
 use crate::setup::{
     self, BotProfile, BusinessCheck, OwnerSearch, OwnerStatus, Person, TokenCheckError,
 };
@@ -214,21 +213,24 @@ pub async fn save_token(app: AppHandle, token: String) -> Result<BotProfile, Tok
 /// the token or the state cannot be changed.
 #[tauri::command]
 pub async fn forget_token(app: AppHandle) -> Result<(), TokenCheckError> {
-    if let Some(watch) = app.try_state::<OwnerWatch>() {
-        watch.stop();
-        *watch.search() = None;
-    }
     let engine = app.try_state::<Engine>().ok_or(TokenCheckError::Internal)?;
     engine.forget().await.map_err(|error| {
         eprintln!("could not forget the token: {error}");
         match error {
-            ForgetError::Restore(ProfileError::Telegram(error)) => error.into(),
-            ForgetError::Restore(_)
-            | ForgetError::Token(_)
-            | ForgetError::State(_)
-            | ForgetError::Ended => TokenCheckError::Internal,
+            ForgetError::Restore(problem) => {
+                TokenCheckError::of_engine(problem).unwrap_or(TokenCheckError::Internal)
+            }
+            ForgetError::Token(_) | ForgetError::State(_) | ForgetError::Ended => {
+                TokenCheckError::Internal
+            }
         }
-    })
+    })?;
+    // Only now: with the token kept, an Owner step open goes on looking.
+    if let Some(watch) = app.try_state::<OwnerWatch>() {
+        watch.stop();
+        *watch.search() = None;
+    }
+    Ok(())
 }
 
 /// The owner bound to the stored token's bot; `None` while none is.

@@ -92,8 +92,8 @@ enum Restart {
 #[derive(Debug, thiserror::Error)]
 pub enum ForgetError {
     /// The user's own profile could not be put back yet; without the token it never could.
-    #[error("could not put the user's own profile back: {0}")]
-    Restore(ProfileError),
+    #[error("could not put the user's own profile back: {0:?}")]
+    Restore(Problem),
     #[error(transparent)]
     Token(#[from] TokenError),
     #[error(transparent)]
@@ -260,10 +260,10 @@ async fn run(
                                 }
                             }
                             Ok(()) = retry_requests.changed() => break,
-                            // Nothing runs, so nothing of the app's is in the profile to put back.
                             Some(request) = restart_requests.recv() => {
-                                request.answer(Ok(()));
-                                break;
+                                if request.answer(&restore_unopened().await) {
+                                    break;
+                                }
                             }
                         }
                     }
@@ -304,9 +304,13 @@ async fn run(
                     return;
                 }
                 Some(request) = restart_requests.recv() => {
-                    poller.abort();
-                    request.answer(core.restore_now().await);
-                    continue 'open;
+                    let restored = core.restore_now().await;
+                    if request.answer(&restored) {
+                        poller.abort();
+                        continue 'open;
+                    }
+                    // Forgetting was refused: the run goes on, and the failure waits like a write's.
+                    core.settle(restored);
                 }
                 Some(event) = power.recv() => match event {
                     PowerEvent::Suspending { ready, deadline } => {
@@ -369,34 +373,58 @@ async fn run(
 }
 
 impl Restart {
-    /// Answers the request once the run before is over and `restored` tells how putting the
-    /// user's own profile back went; a forget then forgets, unless that may still pass.
-    fn answer(self, restored: Result<(), ProfileError>) {
+    /// Answers the request now that `restored` tells how putting the user's own profile back
+    /// went. Returns whether the run is to start over: a forget is refused, and the run kept,
+    /// while that failure may still pass.
+    fn answer(self, restored: &Result<(), ProfileError>) -> bool {
         match self {
             Self::Reopen(reply) => {
                 if let Err(error) = restored {
                     eprintln!("could not restore the profile: {error}");
                 }
                 let _ = reply.send(());
+                true
             }
             Self::Forget(reply) => {
-                let forgotten = match restored {
-                    Err(error) if profile::may_pass(&error) => Err(ForgetError::Restore(error)),
-                    _ => forget_setup(),
-                };
-                let _ = reply.send(forgotten);
+                if let Err(error) = restored
+                    && profile::may_pass(error)
+                {
+                    eprintln!("could not restore the profile, so the token is kept: {error}");
+                    let _ = reply.send(Err(ForgetError::Restore(Problem::of_profile(error))));
+                    return false;
+                }
+                let _ = reply.send(forget_setup());
+                true
             }
         }
     }
 }
 
-/// Deletes the stored token, then forgets the bot and its owner in the state.
+/// Puts back what an earlier run left of the user's profile while the engine cannot open,
+/// such as when the players cannot be read.
+async fn restore_unopened() -> Result<(), ProfileError> {
+    // No token, or none that can be read: there is no bot to put the profile back with.
+    let Ok(Some(token)) = BotToken::load() else {
+        return Ok(());
+    };
+    let file = StateFile::in_app_data()?;
+    let mut state = file.load()?;
+    let saved = state.original_bio.is_some() || state.original_emoji_status.is_some();
+    if state.bot != Some(token.bot()) || !saved {
+        return Ok(());
+    }
+    let bot = Bot::new(&token)?;
+    profile::restore(&bot, &file, &mut state).await.map(|_| ())
+}
+
+/// Forgets the bot and its owner in the state, then deletes the stored token: any failure
+/// leaves the token stored, as the caller is told, to be forgotten on the next try.
 fn forget_setup() -> Result<(), ForgetError> {
-    BotToken::delete()?;
     let file = StateFile::in_app_data()?;
     let mut state = file.load()?;
     state.forget_bot();
     file.save(&state)?;
+    BotToken::delete()?;
     Ok(())
 }
 
@@ -451,6 +479,8 @@ impl Core {
         state.use_bot(token.bot());
         if state.bot != previous {
             file.save(&state)?;
+            // A pause was the old bot's: the wizard ends on "Start broadcasting".
+            pause_control.send_replace(false);
         }
         // Polling now would take the owner's `/start` away from the binding.
         if state.owner.is_none() {
