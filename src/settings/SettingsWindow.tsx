@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { SegmentedControl } from '@/components/ui/segmented-control.tsx';
 import { Switch } from '@/components/ui/switch.tsx';
 import { useWindowFocused } from '@/lib/useWindowFocused.ts';
+import { cn } from '@/lib/utils.ts';
 
 import { About } from './About.tsx';
 import { type Autostart, readAutostart, setAutostart } from './autostart.ts';
@@ -26,7 +27,6 @@ const PAGES: readonly { page: Page; label: string }[] = [
     { page: 'sources', label: 'Sources' },
     { page: 'telegram', label: 'Telegram' },
     { page: 'emoji', label: 'Emoji status' },
-    { page: 'about', label: 'About' },
 ];
 
 const THEMES: readonly { value: Theme; label: string }[] = [
@@ -61,6 +61,16 @@ export function SettingsWindow({ settings }: { settings: Settings }) {
                         {tab.label}
                     </Tab>
                 ))}
+                {/* Apart from the settings: it holds no setting. */}
+                <Tab
+                    className="ml-auto"
+                    active={page === 'about'}
+                    onSelect={() => {
+                        setPage('about');
+                    }}
+                >
+                    About
+                </Tab>
             </nav>
             <main className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto border-t border-border bg-layer px-8 pt-7 pb-8">
                 {page === 'general' && <General settings={settings} />}
@@ -76,10 +86,12 @@ export function SettingsWindow({ settings }: { settings: Settings }) {
 function Tab({
     active,
     onSelect,
+    className,
     children,
 }: {
     active: boolean;
     onSelect: () => void;
+    className?: string;
     children: ReactNode;
 }) {
     return (
@@ -88,11 +100,12 @@ function Tab({
             role="tab"
             aria-selected={active}
             onClick={onSelect}
-            className={
+            className={cn(
                 active
                     ? "relative h-9 rounded-[6px] px-3 text-[13.5px] font-semibold text-foreground after:absolute after:bottom-[3px] after:left-1/2 after:h-[3px] after:w-4 after:-translate-x-1/2 after:rounded-full after:bg-primary-line after:content-['']"
-                    : 'h-9 rounded-[6px] px-3 text-[13.5px] text-muted-foreground'
-            }
+                    : 'h-9 rounded-[6px] px-3 text-[13.5px] text-muted-foreground',
+                className,
+            )}
         >
             {children}
         </button>
