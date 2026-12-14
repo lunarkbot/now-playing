@@ -9,9 +9,12 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 
 use crate::app_windows;
 use crate::emoji_access;
-use crate::engine::Engine;
+use crate::engine::{Engine, ForgetError};
 use crate::listening::retry_delay;
-use crate::setup::{self, BotProfile, BusinessCheck, OwnerSearch, OwnerStatus, TokenCheckError};
+use crate::profile::ProfileError;
+use crate::setup::{
+    self, BotProfile, BusinessCheck, OwnerSearch, OwnerStatus, Person, TokenCheckError,
+};
 use crate::state::StateFile;
 use crate::telegram::{Bot, UserId};
 use crate::token::{BotToken, TokenError};
@@ -180,8 +183,8 @@ pub async fn stored_bot() -> Result<Option<BotProfile>, TokenCheckError> {
     setup::profile(&Bot::new(&token)?).await.map(Some)
 }
 
-/// Checks `token` with Telegram, stores it in the Credential Manager and has an engine waiting
-/// for setup try to start with it; returns its bot. A running engine keeps its token.
+/// Checks `token` with Telegram, stores it in the Credential Manager and starts the engine
+/// over with it; returns its bot. A running engine puts the user's own profile back first.
 ///
 /// # Errors
 ///
@@ -197,9 +200,55 @@ pub async fn save_token(app: AppHandle, token: String) -> Result<BotProfile, Tok
         watch.stop();
     }
     if let Some(engine) = app.try_state::<Engine>() {
-        engine.retry();
+        engine.restart().await;
     }
     Ok(profile)
+}
+
+/// Puts the user's own bio and emoji status back, then forgets the stored token and the
+/// owner: the app waits for setup again.
+///
+/// # Errors
+///
+/// A [`TokenCheckError`] if the profile cannot be put back yet (the token is kept then), or
+/// the token or the state cannot be changed.
+#[tauri::command]
+pub async fn forget_token(app: AppHandle) -> Result<(), TokenCheckError> {
+    if let Some(watch) = app.try_state::<OwnerWatch>() {
+        watch.stop();
+        *watch.search() = None;
+    }
+    let engine = app.try_state::<Engine>().ok_or(TokenCheckError::Internal)?;
+    engine.forget().await.map_err(|error| {
+        eprintln!("could not forget the token: {error}");
+        match error {
+            ForgetError::Restore(ProfileError::Telegram(error)) => error.into(),
+            ForgetError::Restore(_)
+            | ForgetError::Token(_)
+            | ForgetError::State(_)
+            | ForgetError::Ended => TokenCheckError::Internal,
+        }
+    })
+}
+
+/// The owner bound to the stored token's bot; `None` while none is.
+///
+/// # Errors
+///
+/// A [`TokenCheckError`] if the Credential Manager or the state cannot be read.
+#[tauri::command]
+pub async fn bound_owner() -> Result<Option<Person>, TokenCheckError> {
+    let token = match BotToken::load() {
+        Ok(Some(token)) => token,
+        Ok(None) | Err(TokenError::StoredMalformed) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let state = StateFile::in_app_data()?.load()?;
+    Ok(state
+        .owner
+        .as_ref()
+        .filter(|_| state.bot == Some(token.bot()))
+        .map(Person::from))
 }
 
 /// Opens the setup wizard, or brings it forward.
