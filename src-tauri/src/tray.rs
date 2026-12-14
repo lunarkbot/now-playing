@@ -1,4 +1,5 @@
-//! The tray icon: its shape follows the engine's status, its color the taskbar theme.
+//! The tray icon: its shape follows the engine's status, its color the taskbar theme. A left
+//! click opens the flyout, a right click a menu with its main actions.
 
 use std::io::{self, Cursor};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -7,17 +8,24 @@ use std::time::Duration;
 use ico::IconDir;
 use tauri::async_runtime;
 use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Runtime};
+use tauri::{AppHandle, Manager as _, Runtime};
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 
+use crate::app_windows::{self, AppWindow};
+use crate::engine::Engine;
 use crate::flyout;
 use crate::listening::Status;
 use crate::snapshot::Snapshot;
 
 const TRAY_ID: &str = "main";
 const TOOLTIP: &str = "Now Playing Status";
+
+const MAIN_ITEM: &str = "main";
+const SETTINGS_ITEM: &str = "settings";
+const QUIT_ITEM: &str = "quit";
 
 /// How often the taskbar theme and the display scale are read again: no event reports either.
 const LOOK_POLL: Duration = Duration::from_secs(2);
@@ -42,21 +50,77 @@ struct Look {
     scale: f64,
 }
 
-/// Creates the tray icon and keeps it in step with the engine's status.
+/// What the menu's first item does: the same as the flyout's main button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MainAction {
+    SetUp,
+    TryAgain,
+    Pause,
+    Resume,
+}
+
+impl MainAction {
+    fn of(snapshot: &Snapshot) -> Self {
+        if snapshot.needs_setup {
+            Self::SetUp
+        } else if snapshot.status == Status::Error {
+            Self::TryAgain
+        } else if snapshot.paused {
+            Self::Resume
+        } else {
+            Self::Pause
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::SetUp => "Set up",
+            Self::TryAgain => "Try again",
+            Self::Pause => "Pause broadcasting",
+            Self::Resume => "Resume broadcasting",
+        }
+    }
+}
+
+/// What the tray shows now: the icon and the label of the menu's first item.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Shown {
+    look: Look,
+    action: MainAction,
+}
+
+/// Creates the tray icon with its menu and keeps both in step with the engine.
 ///
 /// # Errors
 ///
-/// A [`tauri::Error`] if the tray icon cannot be created.
+/// A [`tauri::Error`] if the tray icon or its menu cannot be created.
 pub fn create<R: Runtime>(
     app: &AppHandle<R>,
     mut snapshot: watch::Receiver<Snapshot>,
 ) -> tauri::Result<()> {
-    let first = look(app, snapshot.borrow().status);
+    let first = Shown {
+        look: look(app, snapshot.borrow().status),
+        action: MainAction::of(&snapshot.borrow()),
+    };
+    let main_item = MenuItem::with_id(app, MAIN_ITEM, first.action.label(), true, None::<&str>)?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &main_item,
+            &MenuItem::with_id(app, SETTINGS_ITEM, "Settings", true, None::<&str>)?,
+            &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(app, QUIT_ITEM, "Quit", true, None::<&str>)?,
+        ],
+    )?;
+    let for_menu = snapshot.clone();
     // Only the app keeps the tray icon: the copy that drops last removes it from the
     // taskbar, and a copy kept here would outlive the exit and leave a dead icon behind.
     TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(TOOLTIP)
-        .icon(icon(first)?)
+        .icon(icon(first.look)?)
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(move |app, event| on_menu(app, event.id().as_ref(), &for_menu))
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -81,12 +145,15 @@ pub fn create<R: Runtime>(
                 changed = snapshot.changed(), if following => following = changed.is_ok(),
                 _ = poll.tick() => {}
             }
-            let current = snapshot.borrow().status;
-            let (main, shown) = (app.clone(), Arc::clone(&shown));
+            let (status, action) = {
+                let current = snapshot.borrow();
+                (current.status, MainAction::of(&current))
+            };
+            let (main, shown, item) = (app.clone(), Arc::clone(&shown), main_item.clone());
             // The tray icon is not thread-safe, and reading the monitor from here would block
             // this worker on the main thread: both happen there.
             if app
-                .run_on_main_thread(move || refresh(&main, current, &shown))
+                .run_on_main_thread(move || refresh(&main, &item, status, action, &shown))
                 .is_err()
             {
                 return;
@@ -96,18 +163,64 @@ pub fn create<R: Runtime>(
     Ok(())
 }
 
-/// Shows the icon for `status` if it differs from the one `shown`. Main thread only.
-fn refresh<R: Runtime>(app: &AppHandle<R>, status: Status, shown: &Mutex<Look>) {
+/// Does what the menu item `id` names, as the engine stands in `snapshot`. Main thread only.
+fn on_menu<R: Runtime>(app: &AppHandle<R>, id: &str, snapshot: &watch::Receiver<Snapshot>) {
+    match id {
+        MAIN_ITEM => {
+            let action = MainAction::of(&snapshot.borrow());
+            let Some(engine) = app.try_state::<Engine>() else {
+                return;
+            };
+            match action {
+                MainAction::SetUp => open_window(app, &app_windows::WIZARD),
+                MainAction::TryAgain => engine.retry(),
+                MainAction::Pause => engine.set_paused(true),
+                MainAction::Resume => engine.set_paused(false),
+            }
+        }
+        SETTINGS_ITEM => open_window(app, &app_windows::SETTINGS),
+        QUIT_ITEM => app.exit(0),
+        _ => {}
+    }
+}
+
+/// Opens `window`, or brings it forward, off the main thread.
+fn open_window<R: Runtime>(app: &AppHandle<R>, window: &'static AppWindow) {
+    let app = app.clone();
+    // Creating a webview window on the main thread, where menu events arrive, deadlocks.
+    async_runtime::spawn(async move {
+        if let Err(error) = app_windows::open(&app, window) {
+            eprintln!("could not open the {} window: {error}", window.label);
+        }
+    });
+}
+
+/// Shows the icon for `status` and the label for `action` where they differ from those
+/// `shown`. Main thread only.
+fn refresh<R: Runtime>(
+    app: &AppHandle<R>,
+    main_item: &MenuItem<R>,
+    status: Status,
+    action: MainAction,
+    shown: &Mutex<Shown>,
+) {
     let next = look(app, status);
     let mut shown = shown.lock().unwrap_or_else(PoisonError::into_inner);
-    if *shown == next {
+    if shown.action != action {
+        match main_item.set_text(action.label()) {
+            Ok(()) => shown.action = action,
+            // Not recorded as shown, so the next poll tries again.
+            Err(error) => eprintln!("could not update the tray menu: {error}"),
+        }
+    }
+    if shown.look == next {
         return;
     }
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
     match icon(next).and_then(|image| tray.set_icon(Some(image))) {
-        Ok(()) => *shown = next,
+        Ok(()) => shown.look = next,
         // Not recorded as shown, so the next poll tries again.
         Err(error) => eprintln!("could not update the tray icon: {error}"),
     }
@@ -195,6 +308,7 @@ fn pick_frame(widths: &[u32], side: u32) -> Option<usize> {
 )]
 mod tests {
     use super::*;
+    use crate::problem::Problem;
 
     const FRAMES: [u32; 5] = [16, 20, 24, 32, 48];
 
@@ -224,6 +338,34 @@ mod tests {
     #[test]
     fn no_frames_no_pick() {
         assert_eq!(pick_frame(&[], 16), None);
+    }
+
+    #[test]
+    fn menu_offers_setup_before_anything_else() {
+        let snapshot = Snapshot {
+            paused: true,
+            ..Snapshot::needing_setup()
+        };
+        assert_eq!(MainAction::of(&snapshot), MainAction::SetUp);
+    }
+
+    #[test]
+    fn menu_offers_to_try_again_on_an_error_even_when_paused() {
+        let snapshot = Snapshot {
+            paused: true,
+            ..Snapshot::empty(Some(Problem::Offline))
+        };
+        assert_eq!(MainAction::of(&snapshot), MainAction::TryAgain);
+    }
+
+    #[test]
+    fn menu_offers_to_resume_a_pause_and_to_pause_otherwise() {
+        let paused = Snapshot {
+            paused: true,
+            ..Snapshot::empty(None)
+        };
+        assert_eq!(MainAction::of(&paused), MainAction::Resume);
+        assert_eq!(MainAction::of(&Snapshot::empty(None)), MainAction::Pause);
     }
 
     #[test]
