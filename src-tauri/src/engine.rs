@@ -261,7 +261,8 @@ async fn run(
                             }
                             Ok(()) = retry_requests.changed() => break,
                             Some(request) = restart_requests.recv() => {
-                                if request.answer(&restore_unopened().await) {
+                                let leave = settings.borrow().leave_manual_edits;
+                                if request.answer(&restore_unopened(leave).await) {
                                     break;
                                 }
                             }
@@ -404,8 +405,9 @@ impl Restart {
 }
 
 /// Puts back what an earlier run left of the user's profile while the engine cannot open,
-/// such as when the players cannot be read.
-async fn restore_unopened() -> Result<(), ProfileError> {
+/// such as when the players cannot be read; with `leave_manual_edits`, not what the user
+/// changed by hand since.
+async fn restore_unopened(leave_manual_edits: bool) -> Result<(), ProfileError> {
     // No token, or none that can be read: there is no bot to put the profile back with.
     let Ok(Some(token)) = BotToken::load() else {
         return Ok(());
@@ -417,6 +419,9 @@ async fn restore_unopened() -> Result<(), ProfileError> {
         return Ok(());
     }
     let bot = Bot::new(&token)?;
+    if leave_manual_edits {
+        profile::leave_hand_edits(&bot, &file, &mut state, unix_now()).await?;
+    }
     profile::restore(&bot, &file, &mut state).await.map(|_| ())
 }
 
@@ -818,21 +823,13 @@ impl Core {
             self.check_problem = None;
             return Ok(false);
         }
-        // A Business link that cannot write the bio fails the change on its own: reading the
-        // bio first would cost a call on every retry.
-        let bio = profile::check_bio_link(&self.state).is_ok();
         self.edit_checked = Instant::now();
-        let edits = profile::edits_by_hand(&self.bot, &self.state, bio, unix_now()).await?;
+        let edits =
+            profile::leave_hand_edits(&self.bot, &self.file, &mut self.state, unix_now()).await?;
         self.check_problem = None;
         self.telegram_answered();
         if !edits.any() {
             return Ok(false);
-        }
-        if edits.bio {
-            profile::hand_bio_over(&self.file, &mut self.state)?;
-        }
-        if edits.emoji_status {
-            profile::hand_emoji_status_over(&self.file, &mut self.state)?;
         }
         self.written = Written::default();
         self.paused = true;

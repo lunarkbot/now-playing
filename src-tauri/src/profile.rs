@@ -265,6 +265,31 @@ pub fn hand_emoji_status_over(file: &StateFile, state: &mut State) -> Result<(),
     })
 }
 
+/// Leaves to the user what they changed by hand since the app last set it: its saved copy is
+/// dropped, so nothing writes it over or puts it back. Returns what they changed.
+///
+/// # Errors
+///
+/// A [`ProfileError`] if the profile cannot be read or the state cannot be saved.
+pub async fn leave_hand_edits(
+    bot: &Bot,
+    file: &StateFile,
+    state: &mut State,
+    now: i64,
+) -> Result<Edits, ProfileError> {
+    // A Business link that cannot write the bio fails the change on its own: reading the bio
+    // first would cost a call on every retry.
+    let bio = check_bio_link(state).is_ok();
+    let edits = edits_by_hand(bot, state, bio, now).await?;
+    if edits.bio {
+        hand_bio_over(file, state)?;
+    }
+    if edits.emoji_status {
+        hand_emoji_status_over(file, state)?;
+    }
+    Ok(edits)
+}
+
 /// Sets the owner's emoji status, saving the user's own first.
 ///
 /// # Errors
@@ -994,6 +1019,23 @@ mod tests {
         hand_emoji_status_over(&file, &mut state).unwrap();
         assert_eq!(state.original_emoji_status, None);
         assert_eq!(state.written_emoji_status, None);
+    }
+
+    #[tokio::test]
+    async fn a_bio_edited_by_hand_is_not_put_back() {
+        let api = fake_api::serve(&[GET_CHAT]);
+        let file = writable("left-to-the-user");
+        let mut state = written();
+        let edits = leave_hand_edits(&api.bot, &file, &mut state, NOW)
+            .await
+            .unwrap();
+        assert!(edits.bio);
+        restore(&api.bot, &file, &mut state).await.unwrap();
+        assert_eq!(
+            api.methods(),
+            ["getChat"],
+            "the user's own edit is written over"
+        );
     }
 
     #[tokio::test]
