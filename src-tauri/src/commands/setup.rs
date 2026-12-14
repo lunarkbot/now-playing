@@ -1,6 +1,5 @@
 //! Commands of the setup wizard.
 
-use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -8,6 +7,7 @@ use tauri::async_runtime::{self, JoinHandle};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 
 use crate::app_windows;
+use crate::browser;
 use crate::emoji_access;
 use crate::engine::{Engine, ForgetError};
 use crate::listening::retry_delay;
@@ -390,21 +390,10 @@ async fn open_chat(bot: &Bot) -> Result<(), TokenCheckError> {
         .as_deref()
         .and_then(setup::bot_link)
         .ok_or(TokenCheckError::Internal)?;
-    // Explorer hands a URL to its default handler. Its exit code is 1 even when it did.
-    let started =
-        async_runtime::spawn_blocking(move || Command::new("explorer.exe").arg(link).status())
-            .await;
-    match started {
-        Ok(Ok(_)) => Ok(()),
-        Ok(Err(error)) => {
-            eprintln!("could not start the browser: {error}");
-            Err(TokenCheckError::Internal)
-        }
-        Err(error) => {
-            eprintln!("could not start the browser: {error}");
-            Err(TokenCheckError::Internal)
-        }
-    }
+    browser::open(link).await.map_err(|error| {
+        eprintln!("{error}");
+        TokenCheckError::Internal
+    })
 }
 
 /// Sends the owner the button that opens the Mini App, then opens the chat with the bot.

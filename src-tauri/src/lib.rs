@@ -6,6 +6,8 @@ pub mod app_windows;
 pub mod apps;
 pub mod autostart;
 #[cfg(windows)]
+pub mod browser;
+#[cfg(windows)]
 pub mod commands;
 pub mod emoji_access;
 pub mod emoji_packs;
@@ -56,6 +58,7 @@ pub fn run() {
             },
         )
         .invoke_handler(tauri::generate_handler![
+            commands::about::open_link,
             commands::flyout::fit_flyout,
             commands::flyout::get_snapshot,
             commands::flyout::quit,

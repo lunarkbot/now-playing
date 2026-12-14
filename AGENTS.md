@@ -112,8 +112,9 @@ now-playing/
 ├── src-tauri/                ← backend (Rust): Cargo.toml, tauri.conf.json, capabilities/, src/,
 │                               examples/debug.rs (debug CLI, `just debug`),
 │                               msix/ (package manifest and logos, `just msix`)
-└── tools/                    ← invariants/ (repository checks, run by Vitest), icons/ and
-                                msix/ (scripts behind `just icons`, `just tray-icons`, `just msix`)
+└── tools/                    ← invariants/ (repository checks, run by Vitest), icons/, msix/ and
+                                licenses/ (scripts behind `just icons`, `just tray-icons`,
+                                `just msix`, `just licenses`)
 ```
 
 Only `AGENTS.md`, `README.md` and `LICENSE` live at the root as documents.
@@ -138,6 +139,7 @@ Every promise the project makes about itself is enforced by `just ci` or it is d
 | `command-registration` | a `#[command]` missing from `generate_handler!`, or an `invoke('…')` no registered command answers |
 | `host-budget`          | an outbound host in shipped code or config that is not in `tools/invariants/budgets.ts`          |
 | `capability-budget`    | a permission in `src-tauri/capabilities/*.json` that is not in `tools/invariants/budgets.ts`     |
+| `third-party notices`  | `src/settings/notices/third-party.json` out of step with the lockfiles (run `just licenses`), or a shipped package with no license text |
 
 Each list entry carries its reason. The lists grow by reviewed addition, never by a bypass flag, an env var or a comment.
 

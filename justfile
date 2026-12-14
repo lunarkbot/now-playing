@@ -85,6 +85,11 @@ dev:
 debug *args:
     cargo run --quiet --manifest-path {{cargo_manifest}} --example debug --% -- {{args}}
 
+# Collect the license texts of every shipped crate and npm package for the About page, after
+# a dependency changes. A test fails until it has run.
+licenses:
+    node tools/licenses/update.ts
+
 # Build the Mini App into mini-app/dist, as the Pages workflow does.
 mini-app:
     pnpm run mini-app:build

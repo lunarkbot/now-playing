@@ -4,6 +4,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control.tsx';
 import { Switch } from '@/components/ui/switch.tsx';
 import { useWindowFocused } from '@/lib/useWindowFocused.ts';
 
+import { About } from './About.tsx';
 import { type Autostart, readAutostart, setAutostart } from './autostart.ts';
 import { EmojiStatus } from './EmojiStatus.tsx';
 import { Row, Section } from './layout.tsx';
@@ -18,13 +19,14 @@ import { Sources } from './Sources.tsx';
 import { Telegram } from './Telegram.tsx';
 import { saveSettings } from './useSettings.ts';
 
-type Page = 'general' | 'sources' | 'telegram' | 'emoji';
+type Page = 'general' | 'sources' | 'telegram' | 'emoji' | 'about';
 
 const PAGES: readonly { page: Page; label: string }[] = [
     { page: 'general', label: 'General' },
     { page: 'sources', label: 'Sources' },
     { page: 'telegram', label: 'Telegram' },
     { page: 'emoji', label: 'Emoji status' },
+    { page: 'about', label: 'About' },
 ];
 
 const THEMES: readonly { value: Theme; label: string }[] = [
@@ -65,6 +67,7 @@ export function SettingsWindow({ settings }: { settings: Settings }) {
                 {page === 'sources' && <Sources settings={settings} />}
                 {page === 'telegram' && <Telegram />}
                 {page === 'emoji' && <EmojiStatus settings={settings} />}
+                {page === 'about' && <About />}
             </main>
         </div>
     );

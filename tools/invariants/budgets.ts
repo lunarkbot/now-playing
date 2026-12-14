@@ -19,8 +19,11 @@ export const ALLOWED_HOSTS: ReadonlyMap<string, AllowedHost> = new Map([
     [
         'lunarkbot.github.io',
         {
-            reason: 'The Mini App on GitHub Pages: its URL goes to Telegram on a keyboard button the bot sends; the app never fetches it',
-            files: ['src-tauri/src/emoji_access.rs'],
+            reason: 'The Mini App on GitHub Pages: its URL goes to Telegram on a keyboard button the bot sends; About opens its privacy policy in the browser. The app never fetches it',
+            files: [
+                'src-tauri/src/emoji_access.rs',
+                'src-tauri/src/commands/about.rs',
+            ],
         },
     ],
     [
@@ -47,8 +50,18 @@ export const ALLOWED_HOSTS: ReadonlyMap<string, AllowedHost> = new Map([
     [
         'lunarkbot.dev',
         {
-            reason: "A link in the privacy policy to the developer's Impressum; nothing is loaded from it",
-            files: ['mini-app/privacy/index.html'],
+            reason: "Links to the developer's Impressum, in the privacy policy and on the About page, opened in the browser; nothing is loaded from it",
+            files: [
+                'mini-app/privacy/index.html',
+                'src-tauri/src/commands/about.rs',
+            ],
+        },
+    ],
+    [
+        'github.com',
+        {
+            reason: "The app's source code, opened in the browser from the About page; nothing is loaded from it",
+            files: ['src-tauri/src/commands/about.rs'],
         },
     ],
     [
