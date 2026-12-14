@@ -1,5 +1,5 @@
 import { Lock } from 'lucide-react';
-import { type ReactNode, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { Pill } from '@/components/ui/pill.tsx';
 import { cn } from '@/lib/utils.ts';
@@ -13,6 +13,7 @@ import {
     storedBot,
     type TokenCheck,
 } from './bot.ts';
+import { Instruction } from './Instruction.tsx';
 import { WizardPage } from './WizardPage.tsx';
 
 /** How long typing has to pause before the token is checked with Telegram. */
@@ -198,22 +199,5 @@ export function BotStep({ onDone }: { onDone: (bot: BotProfile) => void }) {
                 </p>
             </div>
         </WizardPage>
-    );
-}
-
-function Instruction({
-    number,
-    children,
-}: {
-    number: number;
-    children: ReactNode;
-}) {
-    return (
-        <li className="flex items-start gap-3">
-            <span className="flex size-[22px] shrink-0 items-center justify-center rounded-full bg-secondary text-[11.5px] font-semibold tabular-nums">
-                {number}
-            </span>
-            <span className="leading-[22px]">{children}</span>
-        </li>
     );
 }
