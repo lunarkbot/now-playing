@@ -79,15 +79,25 @@ function run(tool: string, args: readonly string[]): void {
 const { version, binary } = readConfig();
 const packageVersion = `${version}.0`;
 const executable = `${binary}.exe`;
-const manifest = readFileSync(join(SOURCE, 'AppxManifest.xml'), 'utf8');
+const manifest = readFileSync(join(SOURCE, 'AppxManifest.xml'), 'utf8').replace(
+    /<!--[\s\S]*?-->/g,
+    '',
+);
+const identityVersion = /<Identity\b[^>]*\bVersion="([^"]*)"/.exec(
+    manifest,
+)?.[1];
+// The application and its startup task each name the executable.
+const executables = [...manifest.matchAll(/\bExecutable="([^"]*)"/g)].map(
+    (match) => match[1],
+);
 const mismatches = [
     // The Store takes a fourth part of 0 only, and orders packages by the version.
-    manifest.includes(`Version="${packageVersion}"`)
+    identityVersion === packageVersion
         ? []
         : [`Identity Version="${packageVersion}"`],
-    manifest.includes(`Executable="${executable}"`)
+    executables.length > 0 && executables.every((name) => name === executable)
         ? []
-        : [`Executable="${executable}"`],
+        : [`Executable="${executable}" everywhere`],
 ].flat();
 if (mismatches.length > 0) {
     throw new Error(
@@ -126,13 +136,17 @@ run(makepri, [
 ]);
 // Its default splits the scales into resource packs, which only a bundle installs: one package
 // keeps them all in its own resources.pri.
-writeFileSync(
-    priConfig,
-    readFileSync(priConfig, 'utf8').replace(
-        /\s*<packaging>[\s\S]*?<\/packaging>/,
-        '',
-    ),
+const defaultConfig = readFileSync(priConfig, 'utf8');
+const singleConfig = defaultConfig.replace(
+    /\s*<packaging\b[^>]*>[\s\S]*?<\/packaging>/,
+    '',
 );
+if (singleConfig.includes('<packaging')) {
+    throw new Error(
+        `${priConfig}: its <packaging> section was not removed; makepri's output changed.`,
+    );
+}
+writeFileSync(priConfig, singleConfig);
 run(makepri, [
     'new',
     '/pr',
