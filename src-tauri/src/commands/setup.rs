@@ -9,6 +9,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 
 use crate::app_windows;
 use crate::engine::Engine;
+use crate::listening::retry_delay;
 use crate::setup::{self, BotProfile, OwnerSearch, OwnerStatus, TokenCheckError};
 use crate::state::StateFile;
 use crate::telegram::{Bot, UserId};
@@ -48,39 +49,102 @@ impl OwnerWatch {
             poller.abort();
         }
     }
+
+    /// Starts reading updates for the search with `token`, unless reading already; the reads
+    /// stop when `window` closes.
+    fn ensure_polling(
+        &self,
+        app: &AppHandle,
+        window: &WebviewWindow,
+        token: &BotToken,
+    ) -> Result<(), TokenCheckError> {
+        let mut poller = self.poller.lock().unwrap_or_else(PoisonError::into_inner);
+        if poller.is_some() {
+            return Ok(());
+        }
+        *poller = Some(async_runtime::spawn(search_owner(
+            app.clone(),
+            Bot::new(token)?,
+            token.bot(),
+            Arc::clone(&self.search),
+        )));
+        let app = app.clone();
+        window.on_window_event(move |event| {
+            if matches!(event, WindowEvent::Destroyed) {
+                app.state::<OwnerWatch>().stop();
+            }
+        });
+        Ok(())
+    }
 }
 
-/// Reads updates into `search` until stopped, sending the Owner step each change.
-async fn search_owner(app: AppHandle, bot: Bot, search: Arc<Mutex<Option<OwnerSearch>>>) {
+/// Sends the Owner step `status`.
+fn send(app: &AppHandle, status: &OwnerStatus) {
+    if let Err(error) = app.emit_to(app_windows::WIZARD.label, OWNER_EVENT, status) {
+        eprintln!("could not send the owner status: {error}");
+    }
+}
+
+/// Reads `mine`'s updates into `search` until stopped or the search is for another bot,
+/// sending the Owner step each change.
+async fn search_owner(
+    app: AppHandle,
+    bot: Bot,
+    mine: UserId,
+    search: Arc<Mutex<Option<OwnerSearch>>>,
+) {
     let lock = || search.lock().unwrap_or_else(PoisonError::into_inner);
+    // A stopped reader may still finish a read: it must not land in another bot's search.
+    let ours = |search: &OwnerSearch| search.bot() == mine;
     let mut shown = None;
+    // After a failure, a call that returns at once tells whether Telegram is back; a long
+    // poll would keep the error up for its whole wait.
+    let mut recovering = lock()
+        .as_ref()
+        .is_some_and(|search| search.status().problem.is_some());
     loop {
-        let Some(offset) = lock().as_ref().map(OwnerSearch::offset) else {
+        let Some(offset) = lock().as_ref().filter(|s| ours(s)).map(OwnerSearch::offset) else {
             return;
         };
-        let polled = bot.get_updates(offset, SEARCH_POLL).await;
-        let status = {
+        let wait = if recovering {
+            Duration::ZERO
+        } else {
+            SEARCH_POLL
+        };
+        let polled = bot.get_updates(offset, wait).await;
+        recovering = polled.is_err();
+        let delay = polled
+            .as_ref()
+            .err()
+            .map(|error| retry_delay(SEARCH_RETRY, error));
+        {
             let mut guard = lock();
-            let Some(search) = guard.as_mut() else {
+            let Some(search) = guard.as_mut().filter(|s| ours(s)) else {
                 return;
             };
             match polled {
                 Ok(batch) => search.take(batch),
                 Err(error) => search.fail(error.into()),
             }
-            search.status()
-        };
-        let failed = status.problem.is_some();
-        if shown.as_ref() != Some(&status) {
-            if let Err(error) = app.emit(OWNER_EVENT, &status) {
-                eprintln!("could not send the owner status: {error}");
+            let status = search.status();
+            // Sent under the lock: a status read before a confirmation or a rejection must
+            // not reach the window after it.
+            if shown.as_ref() != Some(&status) {
+                send(&app, &status);
+                shown = Some(status);
             }
-            shown = Some(status);
         }
-        if failed {
-            tokio::time::sleep(SEARCH_RETRY).await;
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
         }
     }
+}
+
+// Reached through the app: an async command with a borrowed `State` expands to a panicking
+// branch the lints refuse.
+fn owner_watch(app: &AppHandle) -> Result<State<'_, OwnerWatch>, TokenCheckError> {
+    app.try_state::<OwnerWatch>()
+        .ok_or(TokenCheckError::Internal)
 }
 
 /// The stored token; the Owner step comes after it is stored.
@@ -127,6 +191,10 @@ pub async fn save_token(app: AppHandle, token: String) -> Result<BotProfile, Tok
     // Checked again here: only a token Telegram knows is kept.
     let profile = setup::profile(&Bot::new(&token)?).await?;
     token.store()?;
+    // Reads with the old token would go on; the Owner step starts them again with this one.
+    if let Some(watch) = app.try_state::<OwnerWatch>() {
+        watch.stop();
+    }
     if let Some(engine) = app.try_state::<Engine>() {
         engine.retry();
     }
@@ -152,15 +220,18 @@ pub async fn open_setup(app: AppHandle) -> tauri::Result<()> {
 ///
 /// A [`TokenCheckError`] if no token is stored, or the state or the token cannot be read.
 #[tauri::command]
-pub fn watch_owner(
+pub async fn watch_owner(
     app: AppHandle,
     window: WebviewWindow,
-    watch: State<'_, OwnerWatch>,
 ) -> Result<OwnerStatus, TokenCheckError> {
+    let watch = owner_watch(&app)?;
     let token = stored_token()?;
     let state = StateFile::in_app_data()?.load()?;
     let same_bot = state.bot == Some(token.bot());
     if let Some(owner) = state.owner.as_ref().filter(|_| same_bot) {
+        // A search for another bot would send its status over this one.
+        watch.stop();
+        *watch.search() = None;
         return Ok(OwnerStatus::bound(owner));
     }
     let status = {
@@ -178,36 +249,21 @@ pub fn watch_owner(
             .as_ref()
             .map_or_else(OwnerStatus::bound_to_nobody, OwnerSearch::status)
     };
-    let mut poller = watch.poller.lock().unwrap_or_else(PoisonError::into_inner);
-    if poller.is_none() {
-        let bot = Bot::new(&token)?;
-        *poller = Some(async_runtime::spawn(search_owner(
-            app.clone(),
-            bot,
-            Arc::clone(&watch.search),
-        )));
-        window.on_window_event(move |event| {
-            if matches!(event, WindowEvent::Destroyed) {
-                app.state::<OwnerWatch>().stop();
-            }
-        });
-    }
+    watch.ensure_polling(&app, &window, &token)?;
     Ok(status)
 }
 
 /// "Not me": turns down who sent `/start`, for the rest of the setup.
 #[tauri::command]
 pub fn reject_owner(app: AppHandle, id: UserId, watch: State<'_, OwnerWatch>) -> OwnerStatus {
-    let status = watch
-        .search()
+    let mut search = watch.search();
+    let status = search
         .as_mut()
         .map_or_else(OwnerStatus::bound_to_nobody, |search| {
             search.reject(id);
             search.status()
         });
-    if let Err(error) = app.emit(OWNER_EVENT, &status) {
-        eprintln!("could not send the owner status: {error}");
-    }
+    send(&app, &status);
     status
 }
 
@@ -217,36 +273,40 @@ pub fn reject_owner(app: AppHandle, id: UserId, watch: State<'_, OwnerWatch>) ->
 /// # Errors
 ///
 /// A [`TokenCheckError`] if `id` is not the candidate shown, or the owner cannot be saved;
-/// nothing is bound then.
+/// nothing is bound then, and the wait goes on.
 #[tauri::command]
-pub fn confirm_owner(
+pub async fn confirm_owner(
     app: AppHandle,
+    window: WebviewWindow,
     id: UserId,
-    watch: State<'_, OwnerWatch>,
 ) -> Result<OwnerStatus, TokenCheckError> {
+    let watch = owner_watch(&app)?;
     let token = stored_token()?;
-    let (user, offset) = {
-        let search = watch.search();
-        let search = search
-            .as_ref()
-            .filter(|search| search.bot() == token.bot())
-            .ok_or(TokenCheckError::Internal)?;
-        let user = search
-            .confirm(id)
-            .cloned()
-            .ok_or(TokenCheckError::Internal)?;
-        (user, search.offset())
-    };
+    let user = watch
+        .search()
+        .as_ref()
+        .filter(|search| search.bot() == token.bot())
+        .and_then(|search| search.confirm(id).cloned())
+        .ok_or(TokenCheckError::Internal)?;
     // Before the engine starts: it reads updates too.
     watch.stop();
-    let owner = setup::bind(&StateFile::in_app_data()?, token.bot(), &user, offset)?;
-    *watch.search() = None;
+    let offset = watch.search().as_ref().and_then(OwnerSearch::offset);
+    let owner = match setup::bind(&StateFile::in_app_data()?, token.bot(), &user, offset) {
+        Ok(owner) => owner,
+        Err(error) => {
+            eprintln!("could not bind the owner: {error}");
+            watch.ensure_polling(&app, &window, &token)?;
+            return Err(error.into());
+        }
+    };
+    let status = OwnerStatus::bound(&owner);
+    {
+        let mut search = watch.search();
+        *search = None;
+        send(&app, &status);
+    }
     if let Some(engine) = app.try_state::<Engine>() {
         engine.retry();
-    }
-    let status = OwnerStatus::bound(&owner);
-    if let Err(error) = app.emit(OWNER_EVENT, &status) {
-        eprintln!("could not send the owner status: {error}");
     }
     Ok(status)
 }
