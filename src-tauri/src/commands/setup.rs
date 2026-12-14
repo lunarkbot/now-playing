@@ -378,10 +378,21 @@ pub async fn request_emoji_access() -> Result<(), TokenCheckError> {
 ///
 /// # Errors
 ///
-/// [`TokenCheckError::Internal`] if the state cannot be read.
+/// A [`TokenCheckError`] if no token is stored, the state cannot be read, or, while no grant
+/// is known, the engine cannot hear Telegram.
 #[tauri::command]
-pub fn emoji_access_granted() -> Result<bool, TokenCheckError> {
-    Ok(StateFile::in_app_data()?.load()?.emoji_status_granted)
+pub async fn emoji_access_granted(app: AppHandle) -> Result<bool, TokenCheckError> {
+    let token = stored_token()?;
+    let state = StateFile::in_app_data()?.load()?;
+    let granted = state.bot == Some(token.bot()) && state.emoji_status_granted;
+    if !granted && let Some(engine) = app.try_state::<Engine>() {
+        // Asked every few seconds: no `retry` here, which would cut a rate limit's wait short.
+        let problem = engine.snapshot().borrow().problem;
+        if let Some(error) = problem.and_then(TokenCheckError::of_engine) {
+            return Err(error);
+        }
+    }
+    Ok(granted)
 }
 
 /// What the Business step shows: the owner's connection as Telegram has it now.

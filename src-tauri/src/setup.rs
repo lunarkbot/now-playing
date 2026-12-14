@@ -73,8 +73,8 @@ impl From<TelegramError> for TokenCheckError {
 }
 
 impl TokenCheckError {
-    /// Why the engine, with no connection known, cannot hear of one: only its reads bring
-    /// it. The Business problems need a connection, so they never stand in the way.
+    /// Why the engine cannot hear what only its reads bring: a new Business connection or the
+    /// emoji status grant. The Business problems leave the reads alone.
     #[must_use]
     pub fn of_engine(problem: Problem) -> Option<Self> {
         match problem {
