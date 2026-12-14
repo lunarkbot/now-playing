@@ -24,6 +24,13 @@ export const ALLOWED_HOSTS: ReadonlyMap<string, AllowedHost> = new Map([
         },
     ],
     [
+        't.me',
+        {
+            reason: "The bot's page, opened in the user's browser so they can message it; the app itself never fetches it",
+            files: ['src-tauri/src/setup.rs'],
+        },
+    ],
+    [
         'telegram.org',
         {
             reason: "telegram-web-app.js, loaded by the Mini App inside Telegram's own client; Telegram updates it, so it is not vendored",

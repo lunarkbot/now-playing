@@ -1,10 +1,14 @@
-//! The setup wizard's checks: the bot a token belongs to.
+//! The setup wizard's checks: the bot a token belongs to, and its owner's `/start`.
+
+use std::collections::HashSet;
 
 use serde::Serialize;
 
 use crate::problem::Problem;
-use crate::telegram::{Bot, TelegramError, User};
+use crate::state::{Owner, State, StateError, StateFile};
+use crate::telegram::{Bot, TelegramError, Update, User, UserId};
 use crate::token::TokenError;
+use crate::updates::{self, Event};
 
 /// The bot a token belongs to, as the wizard shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -42,8 +46,8 @@ pub enum TokenCheckError {
     /// Telegram refused the check for another reason, such as too many attempts.
     #[error("Telegram refused the check")]
     Refused,
-    /// The app could not keep the token or call Telegram at all.
-    #[error("the app could not keep the token")]
+    /// The app failed on its side: the Credential Manager, its own files, or no call made.
+    #[error("the app failed on its side")]
     Internal,
 }
 
@@ -68,6 +72,12 @@ impl From<TelegramError> for TokenCheckError {
     }
 }
 
+impl From<StateError> for TokenCheckError {
+    fn from(_: StateError) -> Self {
+        Self::Internal
+    }
+}
+
 /// Asks Telegram which bot `bot`'s token belongs to.
 ///
 /// # Errors
@@ -75,6 +85,193 @@ impl From<TelegramError> for TokenCheckError {
 /// A [`TokenCheckError`] saying why Telegram did not answer with the bot.
 pub async fn profile(bot: &Bot) -> Result<BotProfile, TokenCheckError> {
     Ok(bot.get_me().await?.into())
+}
+
+/// The bot's page in Telegram, `https://t.me/<username>`; `None` for a username that is not
+/// one, which could make another URL of it.
+#[must_use]
+pub fn bot_link(username: &str) -> Option<String> {
+    let valid = !username.is_empty()
+        && username
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    valid.then(|| format!("https://t.me/{username}"))
+}
+
+/// Someone the wizard shows: the owner, or who sent `/start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Person {
+    /// The user id.
+    pub id: UserId,
+    /// The full name.
+    pub name: String,
+    /// The username, without the `@`.
+    pub username: Option<String>,
+}
+
+impl From<&User> for Person {
+    fn from(user: &User) -> Self {
+        let name = match &user.last_name {
+            Some(last) => format!("{} {last}", user.first_name),
+            None => user.first_name.clone(),
+        };
+        Self {
+            id: user.id,
+            name,
+            username: user.username.clone(),
+        }
+    }
+}
+
+impl From<&Owner> for Person {
+    fn from(owner: &Owner) -> Self {
+        Self {
+            id: owner.id,
+            // The owner's name was kept with the username in it.
+            name: owner.name.clone(),
+            username: None,
+        }
+    }
+}
+
+/// What the Owner step shows. Sent to the wizard as JSON, in camelCase.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnerStatus {
+    /// The owner, once bound.
+    pub owner: Option<Person>,
+    /// Who sent `/start` last, while no owner is bound and the user has not turned them down.
+    pub candidate: Option<Person>,
+    /// Why updates cannot be read, while they cannot.
+    pub problem: Option<TokenCheckError>,
+}
+
+impl OwnerStatus {
+    /// The status with no owner, no candidate and nothing wrong.
+    #[must_use]
+    pub fn bound_to_nobody() -> Self {
+        Self {
+            owner: None,
+            candidate: None,
+            problem: None,
+        }
+    }
+
+    /// The status once `owner` is bound.
+    #[must_use]
+    pub fn bound(owner: &Owner) -> Self {
+        Self {
+            owner: Some(owner.into()),
+            candidate: None,
+            problem: None,
+        }
+    }
+}
+
+/// The wait for the owner's `/start`, for one bot: setup's own reading of updates, since the
+/// engine reads none before an owner is bound.
+#[derive(Debug)]
+pub struct OwnerSearch {
+    bot: UserId,
+    /// Only the offset and an owner that stays `None` are used.
+    updates: State,
+    candidate: Option<User>,
+    /// Turned down with "Not me": their `/start` is ignored for the rest of the setup.
+    ignored: HashSet<UserId>,
+    problem: Option<TokenCheckError>,
+}
+
+impl OwnerSearch {
+    /// A search for `bot`'s owner, reading updates from `offset`.
+    #[must_use]
+    pub fn new(bot: UserId, offset: Option<i64>) -> Self {
+        Self {
+            bot,
+            updates: State {
+                update_offset: offset,
+                ..State::default()
+            },
+            candidate: None,
+            ignored: HashSet::new(),
+            problem: None,
+        }
+    }
+
+    /// The bot whose owner is looked for.
+    #[must_use]
+    pub fn bot(&self) -> UserId {
+        self.bot
+    }
+
+    /// The offset to read updates from.
+    #[must_use]
+    pub fn offset(&self) -> Option<i64> {
+        self.updates.update_offset
+    }
+
+    /// Reads a batch of updates: a `/start` in a private chat from anyone not turned down
+    /// makes them the candidate.
+    pub fn take(&mut self, batch: Vec<Update>) {
+        self.problem = None;
+        for update in batch {
+            if let Some(Event::OwnerCandidate(user)) = updates::apply(&mut self.updates, update)
+                && !self.ignored.contains(&user.id)
+            {
+                self.candidate = Some(user);
+            }
+        }
+    }
+
+    /// Notes why updates could not be read.
+    pub fn fail(&mut self, problem: TokenCheckError) {
+        self.problem = Some(problem);
+    }
+
+    /// Turns `id` down: "Not me". Their `/start` no longer counts in this setup.
+    pub fn reject(&mut self, id: UserId) {
+        self.ignored.insert(id);
+        if self.candidate.as_ref().is_some_and(|user| user.id == id) {
+            self.candidate = None;
+        }
+    }
+
+    /// The candidate, if it is `id`: "Yes, that's me" on what the window showed.
+    #[must_use]
+    pub fn confirm(&self, id: UserId) -> Option<&User> {
+        self.candidate.as_ref().filter(|user| user.id == id)
+    }
+
+    /// What the Owner step shows while no owner is bound.
+    #[must_use]
+    pub fn status(&self) -> OwnerStatus {
+        OwnerStatus {
+            owner: None,
+            candidate: self.candidate.as_ref().map(Person::from),
+            problem: self.problem,
+        }
+    }
+}
+
+/// Binds `user` as the owner of `bot` in `file`, with the updates read up to `offset`, and
+/// returns the owner kept.
+///
+/// # Errors
+///
+/// A [`StateError`] if the file cannot be read or saved; nothing is bound then.
+pub fn bind(
+    file: &StateFile,
+    bot: UserId,
+    user: &User,
+    offset: Option<i64>,
+) -> Result<Owner, StateError> {
+    let mut state = file.load()?;
+    state.use_bot(bot);
+    updates::bind_owner(&mut state, user);
+    // The search read past these updates; the engine must not read them again.
+    state.update_offset = offset.max(state.update_offset);
+    file.save(&state)?;
+    Ok(Owner::from(user))
 }
 
 //region Unit Tests
@@ -85,7 +282,148 @@ pub async fn profile(bot: &Bot) -> Result<BotProfile, TokenCheckError> {
 )]
 mod tests {
     use super::*;
-    use crate::telegram::fake_api;
+    use crate::telegram::{Chat, ChatKind, Message, fake_api};
+
+    const BOT: UserId = UserId(1000);
+
+    fn user(id: i64) -> User {
+        User {
+            id: UserId(id),
+            is_bot: false,
+            first_name: "Alex".to_owned(),
+            last_name: Some("Morgan".to_owned()),
+            username: Some("alexm".to_owned()),
+        }
+    }
+
+    fn start(update_id: i64, from: i64, kind: ChatKind) -> Update {
+        Update {
+            update_id,
+            message: Some(Message {
+                from: Some(user(from)),
+                chat: Chat { kind },
+                text: Some("/start".to_owned()),
+                web_app_data: None,
+            }),
+            business_connection: None,
+        }
+    }
+
+    fn scratch(name: &str) -> StateFile {
+        let dir = std::env::temp_dir()
+            .join("now-playing-tests")
+            .join(format!("setup-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        StateFile::new(dir.join("state.json"))
+    }
+
+    #[test]
+    fn start_in_a_private_chat_makes_the_candidate() {
+        let mut search = OwnerSearch::new(BOT, Some(5));
+        search.take(vec![start(5, 42, ChatKind::Private)]);
+        assert_eq!(search.offset(), Some(6));
+        let status = search.status();
+        assert_eq!(
+            status.candidate,
+            Some(Person {
+                id: UserId(42),
+                name: "Alex Morgan".to_owned(),
+                username: Some("alexm".to_owned()),
+            })
+        );
+        assert!(search.confirm(UserId(42)).is_some());
+    }
+
+    #[test]
+    fn start_in_a_group_makes_no_candidate() {
+        let mut search = OwnerSearch::new(BOT, None);
+        search.take(vec![start(5, 42, ChatKind::Other)]);
+        assert_eq!(search.status().candidate, None);
+        assert_eq!(search.offset(), Some(6));
+    }
+
+    #[test]
+    fn not_me_ignores_that_user_for_the_rest_of_the_setup() {
+        let mut search = OwnerSearch::new(BOT, None);
+        search.take(vec![start(5, 7, ChatKind::Private)]);
+        search.reject(UserId(7));
+        assert_eq!(search.status().candidate, None);
+        search.take(vec![start(6, 7, ChatKind::Private)]);
+        assert_eq!(search.status().candidate, None);
+        search.take(vec![start(7, 42, ChatKind::Private)]);
+        assert_eq!(
+            search.status().candidate.map(|person| person.id),
+            Some(UserId(42))
+        );
+    }
+
+    #[test]
+    fn only_the_candidate_shown_can_be_confirmed() {
+        let mut search = OwnerSearch::new(BOT, None);
+        search.take(vec![
+            start(5, 7, ChatKind::Private),
+            start(6, 42, ChatKind::Private),
+        ]);
+        assert!(search.confirm(UserId(7)).is_none());
+        assert!(search.confirm(UserId(42)).is_some());
+    }
+
+    #[test]
+    fn a_read_clears_the_last_failure() {
+        let mut search = OwnerSearch::new(BOT, None);
+        search.fail(TokenCheckError::Offline);
+        assert_eq!(search.status().problem, Some(TokenCheckError::Offline));
+        search.take(Vec::new());
+        assert_eq!(search.status().problem, None);
+    }
+
+    #[test]
+    fn binding_keeps_the_owner_and_the_offset_read() {
+        let file = scratch("bind");
+        let owner = bind(&file, BOT, &user(42), Some(9)).unwrap();
+        let state = file.load().unwrap();
+        assert_eq!(state.bot, Some(BOT));
+        assert_eq!(state.owner, Some(owner));
+        assert_eq!(state.update_offset, Some(9));
+    }
+
+    #[test]
+    fn binding_never_moves_the_offset_back() {
+        let file = scratch("offset");
+        file.save(&State {
+            bot: Some(BOT),
+            update_offset: Some(20),
+            ..State::default()
+        })
+        .unwrap();
+        bind(&file, BOT, &user(42), Some(9)).unwrap();
+        assert_eq!(file.load().unwrap().update_offset, Some(20));
+    }
+
+    #[test]
+    fn bot_link_takes_only_a_username() {
+        assert_eq!(
+            bot_link("friend_np_bot").as_deref(),
+            Some("https://t.me/friend_np_bot")
+        );
+        assert_eq!(bot_link(""), None);
+        assert_eq!(bot_link("evil.example/x"), None);
+        assert_eq!(bot_link("a b"), None);
+    }
+
+    #[test]
+    fn owner_status_serializes_in_the_shape_the_wizard_reads() {
+        let mut search = OwnerSearch::new(BOT, None);
+        search.take(vec![start(5, 42, ChatKind::Private)]);
+        assert_eq!(
+            serde_json::to_value(search.status()).unwrap(),
+            serde_json::json!({
+                "owner": null,
+                "candidate": { "id": 42, "name": "Alex Morgan", "username": "alexm" },
+                "problem": null,
+            })
+        );
+    }
 
     fn refusal(code: i32) -> TelegramError {
         TelegramError::Api {

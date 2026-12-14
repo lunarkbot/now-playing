@@ -58,9 +58,13 @@ pub fn run() {
             commands::settings::set_player_allowed,
             commands::settings::set_settings,
             commands::setup::check_token,
+            commands::setup::confirm_owner,
+            commands::setup::open_bot,
             commands::setup::open_setup,
+            commands::setup::reject_owner,
             commands::setup::save_token,
             commands::setup::stored_bot,
+            commands::setup::watch_owner,
             commands::window::apply_window_backdrop,
             commands::window::close_window,
             commands::window::reveal_window,
@@ -79,6 +83,7 @@ pub fn run() {
             // Before the windows: a page's first command may need them.
             app.manage(settings);
             app.manage(engine);
+            app.manage(commands::setup::OwnerWatch::default());
             flyout::create(app.handle(), snapshot.clone())?;
             tray::create(app.handle(), snapshot.clone())?;
             open_wizard_if_needed(app.handle(), snapshot);
