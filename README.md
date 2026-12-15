@@ -38,7 +38,7 @@ Everything can be changed later in Settings: theme, Start with Windows (in the S
 
 ## Removing it
 
-Before you uninstall, open Settings → Telegram → **Forget token**. It puts your own bio and emoji status back and deletes the token from Credential Manager, which an uninstall does not touch. In Telegram you can then disconnect the bot under Settings → Business → Chatbots and delete it with @BotFather.
+Before you uninstall, open Settings → Telegram → **Forget token**. It puts your own bio and emoji status back and deletes the token from Credential Manager, which an uninstall does not touch. A version built from source keeps its files in `%APPDATA%\dev.lunarkbot.now-playing`, which no uninstall removes: delete that folder by hand. In Telegram you can then disconnect the bot under Settings → Business → Chatbots and delete it with @BotFather.
 
 ## Development
 

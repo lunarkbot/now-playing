@@ -10,14 +10,26 @@ export function useWindowFocused(): boolean {
 
     useEffect(() => {
         let live = true;
-        const unlisten = getCurrentWindow().onFocusChanged(({ payload }) => {
+        // An answer to the read below may come after a newer event: the event wins.
+        let heard = false;
+        const current = getCurrentWindow();
+        const unlisten = current.onFocusChanged(({ payload }) => {
+            heard = true;
             if (live) {
                 setFocused(payload);
             }
         });
-        unlisten.catch((error: unknown) => {
-            console.error('Could not follow the window focus:', error);
-        });
+        // Read once listening: a change between the first render and then would be missed.
+        unlisten
+            .then(() => (live ? current.isFocused() : undefined))
+            .then((now) => {
+                if (live && !heard && now !== undefined) {
+                    setFocused(now);
+                }
+            })
+            .catch((error: unknown) => {
+                console.error('Could not follow the window focus:', error);
+            });
         return () => {
             live = false;
             unlisten

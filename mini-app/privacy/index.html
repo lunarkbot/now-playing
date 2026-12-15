@@ -101,8 +101,11 @@
           and you.
         </li>
         <li>
-          Uninstalling the app from the Microsoft Store removes its folder. The
-          token stays in Credential Manager, so use Forget token first, or
+          Uninstalling the app from the Microsoft Store removes the files it
+          created. Files that a version built from source left in
+          <code>%APPDATA%\dev.lunarkbot.now-playing</code> before stay there, as
+          Windows lets the Store version use them: delete that folder by hand.
+          The token stays in Credential Manager, so use Forget token first, or
           delete <code>bot-token.dev.lunarkbot.now-playing</code> from the
           Windows Credentials there.
         </li>

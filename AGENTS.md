@@ -132,7 +132,7 @@ Every promise the project makes about itself is enforced by `just ci` or it is d
 
 **Toolchain:** `cargo fmt --check`, `clippy --all-targets -D warnings`, `cargo test`, ESLint `--max-warnings 0`, `prettier --check`, `tsc --noEmit` over the app and over `vite.config.ts` + `tools/`, Vitest. Finding no tests is a failure: do not add `--passWithNoTests`.
 
-**Repository invariants** (`tools/invariants/`):
+**Repository invariants** (`tools/invariants/`; the notices check in `tools/licenses/`):
 
 | Invariant              | Fails on                                                                                        |
 | :--------------------- | :---------------------------------------------------------------------------------------------- |
