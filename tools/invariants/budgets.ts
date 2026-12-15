@@ -48,6 +48,13 @@ export const ALLOWED_HOSTS: ReadonlyMap<string, AllowedHost> = new Map([
         },
     ],
     [
+        'privacy.microsoft.com',
+        {
+            reason: "A link in the privacy policy to Microsoft's privacy statement, for what Windows, WebView2 and the Store report; nothing is loaded from it",
+            files: ['mini-app/privacy/index.html'],
+        },
+    ],
+    [
         'lunarkbot.dev',
         {
             reason: "Links to the developer's Impressum, in the privacy policy and on the About page, opened in the browser; nothing is loaded from it",
@@ -60,8 +67,11 @@ export const ALLOWED_HOSTS: ReadonlyMap<string, AllowedHost> = new Map([
     [
         'github.com',
         {
-            reason: "The app's source code, opened in the browser from the About page; nothing is loaded from it",
-            files: ['src-tauri/src/commands/about.rs'],
+            reason: "The app's source code, opened in the browser from the About page and linked from the privacy policy; nothing is loaded from it",
+            files: [
+                'src-tauri/src/commands/about.rs',
+                'mini-app/privacy/index.html',
+            ],
         },
     ],
     [
