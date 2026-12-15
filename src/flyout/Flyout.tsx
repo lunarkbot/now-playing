@@ -14,12 +14,16 @@ import {
 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 
-import { AppMark, Bars } from '@/components/AppGlyph.tsx';
+import { AppMark } from '@/components/AppGlyph.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import { Pill } from '@/components/ui/pill.tsx';
 import { cn } from '@/lib/utils.ts';
+import { useWindowFocused } from '@/lib/useWindowFocused.ts';
+
+import { pictureUrl } from '@/settings/emojiFiles.ts';
 
 import { copyText } from './copyText.ts';
+import { PlayingBars } from './PlayingBars.tsx';
 import type {
     Player,
     Problem,
@@ -105,7 +109,7 @@ export function Flyout() {
     return (
         <div
             ref={root}
-            className="flyout-surface flex w-[360px] flex-col gap-3 p-4"
+            className="flyout-surface flex w-[360px] flex-col gap-3 p-4 select-none"
         >
             <header className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -245,7 +249,11 @@ function TrackCard({
     return (
         <section className="flex flex-col gap-2.5 rounded-[8px] border border-border bg-well p-3">
             <div className="flex items-center gap-2">
-                <TrackSummary track={track} dimmed={bio === null} />
+                <TrackSummary
+                    track={track}
+                    dimmed={bio === null}
+                    live={bio !== null && track.playing}
+                />
                 <CopyButton text={copyText(track)} />
             </div>
             {bio !== null && <BioPreview bio={bio} />}
@@ -322,7 +330,7 @@ function CopyButton({ text }: { text: string }) {
             {copied && (
                 <span
                     role="status"
-                    className="absolute right-[-4px] bottom-[calc(100%+6px)] rounded-[6px] bg-foreground px-2 py-1 text-[11.5px] leading-4 font-medium whitespace-nowrap text-card"
+                    className="absolute right-[-4px] bottom-[calc(100%+6px)] rounded-[6px] bg-foreground px-2 py-1 text-[11.5px] leading-4 font-medium whitespace-nowrap text-background"
                 >
                     Copied
                 </span>
@@ -334,9 +342,12 @@ function CopyButton({ text }: { text: string }) {
 function TrackSummary({
     track,
     dimmed,
+    live,
 }: {
     track: ShownTrack;
     dimmed: boolean;
+    /** Broadcast and playing: the bars move. */
+    live: boolean;
 }) {
     return (
         <div
@@ -345,8 +356,8 @@ function TrackSummary({
                 dimmed && 'opacity-55',
             )}
         >
-            <div className="flex size-[52px] shrink-0 items-center justify-center rounded-[8px] bg-secondary text-primary-subtle-foreground">
-                <Bars size={26} />
+            <div className="flex size-[52px] shrink-0 items-center justify-center rounded-[8px] bg-secondary">
+                <PlayingBars live={live} size={26} />
             </div>
             <div className="flex min-w-0 flex-1 flex-col gap-px">
                 <span className="truncate text-[14px] font-semibold">
@@ -381,27 +392,69 @@ function BioPreview({ bio }: { bio: string }) {
     );
 }
 
-/** The app's emoji status and the time it lasts until; the app sets it again before then. */
+/** The app's emoji status, and when the next one is picked in Every N minutes. */
 function EmojiStatusLine({ status }: { status: ShownEmojiStatus }) {
-    const until = new Date(status.expiresAt * 1000).toLocaleTimeString([], {
-        hour: '2-digit',
-        minute: '2-digit',
-    });
+    const next =
+        status.nextPickAt === null
+            ? null
+            : new Date(status.nextPickAt * 1000).toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit',
+              });
     return (
         <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span>Emoji status</span>
             <span className="flex items-center gap-1.5">
-                <span
-                    title={status.customEmojiId}
-                    className="flex size-[22px] items-center justify-center rounded-[5px] bg-primary-subtle text-primary-subtle-foreground"
-                >
-                    <Smile className="size-3.5" />
-                </span>
-                <span className="text-foreground tabular-nums">
-                    until {until}
-                </span>
+                <EmojiStill id={status.customEmojiId} />
+                {next !== null && (
+                    <span className="text-foreground tabular-nums">
+                        next at {next}
+                    </span>
+                )}
             </span>
         </div>
+    );
+}
+
+/**
+ * The emoji's still picture; the stand-in tile until it loads, or if it cannot. A picture
+ * that failed is asked for again the next time the flyout opens: the failure may have passed.
+ */
+function EmojiStill({ id }: { id: string }) {
+    // The ids whose picture loaded and failed: another id starts over.
+    const [loaded, setLoaded] = useState<string | null>(null);
+    const [failed, setFailed] = useState<string | null>(null);
+    const focused = useWindowFocused();
+    const shown = loaded === id;
+    return (
+        <span
+            title={id}
+            className={cn(
+                'relative flex size-[22px] items-center justify-center rounded-[5px]',
+                !shown && 'bg-primary-subtle text-primary-subtle-foreground',
+            )}
+        >
+            {!shown && <Smile className="size-3.5" />}
+            {(focused || failed !== id) && (
+                <img
+                    src={pictureUrl(id)}
+                    alt=""
+                    draggable={false}
+                    onLoad={() => {
+                        setLoaded(id);
+                        setFailed(null);
+                    }}
+                    onError={() => {
+                        setLoaded(null);
+                        setFailed(id);
+                    }}
+                    className={cn(
+                        'absolute inset-0 size-full',
+                        !shown && 'invisible',
+                    )}
+                />
+            )}
+        </span>
     );
 }
 

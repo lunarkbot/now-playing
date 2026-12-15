@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The package `just msix` builds. Version and Executable must match tauri.conf.json's
+     version (plus ".0") and mainBinaryName: the pack step refuses to pack otherwise. -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap desktop rescap">
+
+  <!-- The identity Partner Center reserved for the app. -->
+  <Identity
+    Name="lunarkbot.dev.NowPlayingStatus"
+    Publisher="CN=13210F60-E057-4930-8B64-65DD6F2C9180"
+    Version="1.0.0.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>Now Playing Status</DisplayName>
+    <PublisherDisplayName>lunarkbot</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <!-- 1809: the first Windows 10 with the media session manager the app reads. -->
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application Id="NowPlayingStatus" Executable="NowPlayingStatus.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="Now Playing Status"
+        Description="Shows the music playing on your PC in your Telegram bio and emoji status."
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <!-- Off until the user turns on "Start with Windows". -->
+        <desktop:Extension Category="windows.startupTask" Executable="NowPlayingStatus.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="NowPlayingStatus" Enabled="false" DisplayName="Now Playing Status" />
+        </desktop:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

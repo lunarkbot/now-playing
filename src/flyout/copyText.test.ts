@@ -9,6 +9,7 @@ describe('copyText', () => {
                 title: 'Midnight City',
                 artist: 'M83',
                 player: 'Spotify',
+                playing: true,
             }),
         ).toBe('M83 — Midnight City');
     });
@@ -19,6 +20,7 @@ describe('copyText', () => {
                 title: 'Midnight City',
                 artist: '  ',
                 player: 'Spotify',
+                playing: true,
             }),
         ).toBe('Midnight City');
     });
@@ -29,6 +31,7 @@ describe('copyText', () => {
                 title: ' Midnight City ',
                 artist: ' M83 ',
                 player: 'Spotify',
+                playing: true,
             }),
         ).toBe('M83 — Midnight City');
     });

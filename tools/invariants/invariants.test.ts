@@ -189,6 +189,26 @@ describe('host-budget', () => {
         ]);
     });
 
+    it('reads the package manifest, except its namespace names and comments', () => {
+        const manifest: SourceFile = {
+            path: 'src-tauri/msix/AppxManifest.xml',
+            text: [
+                '<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"',
+                '  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10">',
+                '  <!-- https://comment.example.com -->',
+                '  <uap:Protocol Name="x" Target="https://attribute.example.com/x" />',
+                '  <Logo>https://text.example.com/logo.png</Logo>',
+                '</Package>',
+            ].join('\n'),
+        };
+        expect(
+            checkHostBudget([manifest], allowed).map((f) => f.message),
+        ).toEqual([
+            expect.stringContaining('attribute.example.com'),
+            expect.stringContaining('text.example.com'),
+        ]);
+    });
+
     it('ignores test modules, test files, comments and file names', () => {
         const rust: SourceFile = {
             path: 'src-tauri/src/telegram.rs',
@@ -472,8 +492,14 @@ describe('the repository', async () => {
 
     it('reads the files the checks are meant to read', () => {
         // A walk that finds nothing would pass every check below.
-        expect(files.map((file) => file.path)).toContain(
-            'src-tauri/src/lib.rs',
+        expect(files.map((file) => file.path)).toEqual(
+            expect.arrayContaining([
+                'src-tauri/src/lib.rs',
+                'src/index.css',
+                'mini-app/src/style.css',
+                'mini-app/privacy/index.html',
+                'src-tauri/msix/AppxManifest.xml',
+            ]),
         );
         expect(capabilities.length).toBeGreaterThan(0);
         expect(namedHosts(files).map(({ host }) => host)).toEqual(

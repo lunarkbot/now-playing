@@ -24,7 +24,7 @@ use crate::settings::{Settings, SettingsError, SettingsStore};
 use crate::snapshot::{Broadcast, Condition, Snapshot};
 use crate::state::{State, StateError, StateFile};
 use crate::telegram::{Bot, CustomEmojiId, TelegramError, Update};
-use crate::token::{BotToken, TokenError};
+use crate::token::{self, BotToken, TokenError};
 use crate::updates::{self, Event};
 
 /// How often the media sessions are read.
@@ -84,8 +84,12 @@ type StopRequest = oneshot::Sender<()>;
 enum Restart {
     /// Opens again with the token stored now, after putting the user's own profile back.
     Reopen(oneshot::Sender<()>),
-    /// Puts the user's own profile back, then forgets the token and the owner.
-    Forget(oneshot::Sender<Result<(), ForgetError>>),
+    /// Puts the user's own profile back, then forgets the token and the owner, unless a token
+    /// was stored after `seen` ([`token::stores`]).
+    Forget {
+        seen: u64,
+        reply: oneshot::Sender<Result<bool, ForgetError>>,
+    },
 }
 
 /// The token and the owner could not be forgotten.
@@ -194,16 +198,18 @@ impl Engine {
     }
 
     /// Puts the user's own profile back, then forgets the stored token and the owner; the
-    /// engine then waits for setup.
+    /// engine then waits for setup. Returns `false` if a token was stored meanwhile: that one
+    /// is kept, and nothing is forgotten.
     ///
     /// # Errors
     ///
     /// A [`ForgetError`] if the profile could not be put back for a reason that may pass,
     /// which keeps the token, or the token or the state could not be changed.
-    pub async fn forget(&self) -> Result<(), ForgetError> {
+    pub async fn forget(&self) -> Result<bool, ForgetError> {
+        let seen = token::stores();
         let (reply, done) = oneshot::channel();
         self.restarts
-            .send(Restart::Forget(reply))
+            .send(Restart::Forget { seen, reply })
             .await
             .map_err(|_| ForgetError::Ended)?;
         done.await.map_err(|_| ForgetError::Ended)?
@@ -415,7 +421,7 @@ impl Restart {
                 let _ = reply.send(());
                 true
             }
-            Self::Forget(reply) => {
+            Self::Forget { seen, reply } => {
                 if let Err(error) = restored
                     && profile::may_pass(error)
                 {
@@ -423,7 +429,7 @@ impl Restart {
                     let _ = reply.send(Err(ForgetError::Restore(Problem::of_profile(error))));
                     return false;
                 }
-                let _ = reply.send(forget_setup());
+                let _ = reply.send(forget_setup(seen));
                 true
             }
         }
@@ -451,15 +457,17 @@ async fn restore_unopened(leave_manual_edits: bool) -> Result<(), ProfileError> 
     profile::restore(&bot, &file, &mut state).await.map(|_| ())
 }
 
-/// Forgets the bot and its owner in the state, then deletes the stored token: any failure
-/// leaves the token stored, as the caller is told, to be forgotten on the next try.
-fn forget_setup() -> Result<(), ForgetError> {
-    let file = StateFile::in_app_data()?;
-    let mut state = file.load()?;
-    state.forget_bot();
-    file.save(&state)?;
-    BotToken::delete()?;
-    Ok(())
+/// Forgets the bot and its owner in the state, then deletes the stored token, unless a token
+/// was stored after `seen`; returns whether it did. Any failure leaves the token stored, as
+/// the caller is told, to be forgotten on the next try.
+fn forget_setup(seen: u64) -> Result<bool, ForgetError> {
+    BotToken::forget_unless_stored_since(seen, || {
+        let file = StateFile::in_app_data()?;
+        let mut state = file.load()?;
+        state.forget_bot();
+        file.save(&state)?;
+        Ok(())
+    })
 }
 
 /// What a batch of updates did.
@@ -535,6 +543,9 @@ struct Core {
     settings: Settings,
     /// The emoji of the session's emoji status.
     emoji_pick: EmojiPick,
+    /// When that emoji was picked, in Unix seconds: taken once, so the time shown for the
+    /// next pick holds still from one snapshot to the next.
+    emoji_picked_at: i64,
     /// Telegram denied the bot the emoji status: the session goes on with the bio alone.
     emoji_denied: bool,
     pacer: Pacer,
@@ -578,6 +589,7 @@ impl Core {
             asleep_since: None,
             settings: Settings::default(),
             emoji_pick: EmojiPick::default(),
+            emoji_picked_at: 0,
             emoji_denied: false,
             pacer: Pacer::default(),
             written: Written::default(),
@@ -598,6 +610,7 @@ impl Core {
                 session,
                 bio,
                 emoji_status: self.written.emoji_status(),
+                next_emoji_at: self.next_emoji_at(),
             }),
             _ => None,
         };
@@ -690,6 +703,22 @@ impl Core {
         self.settle(result.map(drop));
     }
 
+    /// When another emoji is picked, in Unix seconds: in Every N minutes, from two or more,
+    /// once the emoji picked is the one set.
+    fn next_emoji_at(&self) -> Option<i64> {
+        let repick = self.settings.emoji_repick()?;
+        let picked = self.emoji_pick.emoji()?;
+        let set = self
+            .written
+            .emoji_status()
+            .map(|status| &status.custom_emoji_id);
+        if set != Some(picked) || self.settings.emoji_pool().len() < 2 {
+            return None;
+        }
+        let every = i64::try_from(repick.as_secs()).unwrap_or(i64::MAX);
+        Some(self.emoji_picked_at.saturating_add(every))
+    }
+
     /// Picks the session's emoji, or none between sessions; a new session may try an emoji
     /// status Telegram denied the last one.
     fn pick_emoji(&mut self, now: Instant) {
@@ -702,13 +731,16 @@ impl Core {
         } else {
             self.settings.emoji_pool()
         };
-        self.emoji_pick.follow(
+        let picked = self.emoji_pick.follow(
             in_session,
             &pool,
             self.settings.emoji_repick(),
             now,
             random(),
         );
+        if picked {
+            self.emoji_picked_at = unix_now();
+        }
     }
 
     /// Between changes, reads the bio as often as the user picked, to notice a hand edit

@@ -16,6 +16,7 @@ const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set([
     'dist',
     'mini-app/dist',
     'node_modules',
+    'src/settings/notices',
     'src-tauri/gen',
     'src-tauri/icons',
     'src-tauri/target',
@@ -30,6 +31,8 @@ const SOURCE_EXTENSIONS: ReadonlySet<string> = new Set([
     '.json5',
     '.toml',
     '.html',
+    '.css',
+    '.xml',
 ]);
 
 /**

@@ -19,8 +19,11 @@ export const ALLOWED_HOSTS: ReadonlyMap<string, AllowedHost> = new Map([
     [
         'lunarkbot.github.io',
         {
-            reason: 'The Mini App on GitHub Pages: its URL goes to Telegram on a keyboard button the bot sends; the app never fetches it',
-            files: ['src-tauri/src/emoji_access.rs'],
+            reason: 'The Mini App on GitHub Pages: its URL goes to Telegram on a keyboard button the bot sends; About opens its privacy policy in the browser. The app never fetches it',
+            files: [
+                'src-tauri/src/emoji_access.rs',
+                'src-tauri/src/commands/about.rs',
+            ],
         },
     ],
     [
@@ -33,8 +36,42 @@ export const ALLOWED_HOSTS: ReadonlyMap<string, AllowedHost> = new Map([
     [
         'telegram.org',
         {
-            reason: "telegram-web-app.js, loaded by the Mini App inside Telegram's own client; Telegram updates it, so it is not vendored",
-            files: ['mini-app/index.html'],
+            reason: "telegram-web-app.js, loaded by the Mini App inside Telegram's own client; Telegram updates it, so it is not vendored. The privacy policy links Telegram's own",
+            files: ['mini-app/index.html', 'mini-app/privacy/index.html'],
+        },
+    ],
+    [
+        'docs.github.com',
+        {
+            reason: "A link in the privacy policy to GitHub's privacy statement, as GitHub Pages hosts the Mini App; nothing is loaded from it",
+            files: ['mini-app/privacy/index.html'],
+        },
+    ],
+    [
+        'privacy.microsoft.com',
+        {
+            reason: "A link in the privacy policy to Microsoft's privacy statement, for what Windows, WebView2 and the Store report; nothing is loaded from it",
+            files: ['mini-app/privacy/index.html'],
+        },
+    ],
+    [
+        'lunarkbot.dev',
+        {
+            reason: "Links to the developer's Impressum, in the privacy policy and on the About page, opened in the browser; nothing is loaded from it",
+            files: [
+                'mini-app/privacy/index.html',
+                'src-tauri/src/commands/about.rs',
+            ],
+        },
+    ],
+    [
+        'github.com',
+        {
+            reason: "The app's source code, opened in the browser from the About page and linked from the privacy policy; nothing is loaded from it",
+            files: [
+                'src-tauri/src/commands/about.rs',
+                'mini-app/privacy/index.html',
+            ],
         },
     ],
     [

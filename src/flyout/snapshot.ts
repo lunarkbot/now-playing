@@ -21,13 +21,15 @@ export interface ShownTrack {
     /** Empty when the player reports none. */
     readonly artist: string;
     readonly player: string;
+    /** Its player plays it now; the broadcast track stays shown a while after it stopped. */
+    readonly playing: boolean;
 }
 
-/** The app's emoji status and when it expires unless set again. */
+/** The app's emoji status and when another emoji takes its place. */
 export interface ShownEmojiStatus {
     readonly customEmojiId: string;
-    /** In Unix seconds. */
-    readonly expiresAt: number;
+    /** In Unix seconds; `null` when the emoji stays for the session. */
+    readonly nextPickAt: number | null;
 }
 
 /** An allowed player and what it is doing. */
@@ -74,15 +76,18 @@ function parseTrack(value: unknown): ShownTrack | null | Error {
     if (!isRecord(value)) {
         return new Error('track is neither an object nor null');
     }
-    const { title, artist, player } = value;
+    const { title, artist, player, playing } = value;
     if (
         typeof title !== 'string' ||
         typeof artist !== 'string' ||
-        typeof player !== 'string'
+        typeof player !== 'string' ||
+        typeof playing !== 'boolean'
     ) {
-        return new Error('track needs string title, artist and player');
+        return new Error(
+            'track needs string title, artist and player, and boolean playing',
+        );
     }
-    return { title, artist, player };
+    return { title, artist, player, playing };
 }
 
 function parseEmojiStatus(value: unknown): ShownEmojiStatus | null | Error {
@@ -92,13 +97,16 @@ function parseEmojiStatus(value: unknown): ShownEmojiStatus | null | Error {
     if (!isRecord(value)) {
         return new Error('emojiStatus is neither an object nor null');
     }
-    const { customEmojiId, expiresAt } = value;
-    if (typeof customEmojiId !== 'string' || typeof expiresAt !== 'number') {
+    const { customEmojiId, nextPickAt } = value;
+    if (
+        typeof customEmojiId !== 'string' ||
+        (nextPickAt !== null && typeof nextPickAt !== 'number')
+    ) {
         return new Error(
-            'emojiStatus needs a string customEmojiId and a numeric expiresAt',
+            'emojiStatus needs a string customEmojiId and a numeric or null nextPickAt',
         );
     }
-    return { customEmojiId, expiresAt };
+    return { customEmojiId, nextPickAt };
 }
 
 function parsePlayer(value: unknown, index: number): Player | Error {

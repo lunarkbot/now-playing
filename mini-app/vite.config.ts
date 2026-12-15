@@ -10,5 +10,14 @@ export default defineConfig({
     build: {
         outDir: 'dist',
         emptyOutDir: true,
+        rolldownOptions: {
+            // The privacy policy the Store listing links to sits next to the access page.
+            input: {
+                access: fileURLToPath(new URL('index.html', import.meta.url)),
+                privacy: fileURLToPath(
+                    new URL('privacy/index.html', import.meta.url),
+                ),
+            },
+        },
     },
 });

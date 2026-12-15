@@ -8,11 +8,16 @@ const SENT = {
     paused: false,
     restored: false,
     problem: null,
-    track: { title: 'Midnight City', artist: 'M83', player: 'Spotify' },
+    track: {
+        title: 'Midnight City',
+        artist: 'M83',
+        player: 'Spotify',
+        playing: true,
+    },
     bio: '🎧 M83 — Midnight City',
     emojiStatus: {
         customEmojiId: '5368324170671202286',
-        expiresAt: 1700000600,
+        nextPickAt: 1700000900,
     },
     players: [
         { name: 'Spotify', state: 'playing' },
@@ -37,6 +42,14 @@ describe('parseSnapshot', () => {
         expect(parseSnapshot(error)).toEqual(error);
     });
 
+    it('reads an emoji status that stays for the session', () => {
+        const staying = {
+            ...SENT,
+            emojiStatus: { customEmojiId: '1', nextPickAt: null },
+        };
+        expect(parseSnapshot(staying)).toEqual(staying);
+    });
+
     it('reads a snapshot with nothing playing', () => {
         const idle = {
             status: 'idle',
@@ -59,17 +72,21 @@ describe('parseSnapshot', () => {
         ['needsSetup missing', { ...SENT, needsSetup: undefined }],
         [
             'a track missing its player',
-            { ...SENT, track: { title: 'A', artist: 'B' } },
+            { ...SENT, track: { title: 'A', artist: 'B', playing: true } },
+        ],
+        [
+            'a track without playing',
+            { ...SENT, track: { title: 'A', artist: 'B', player: 'C' } },
         ],
         ['a numeric bio', { ...SENT, bio: 22 }],
         ['emoji status missing', { ...SENT, emojiStatus: undefined }],
         [
-            'an emoji status without its expiry',
+            'an emoji status without its next pick',
             { ...SENT, emojiStatus: { customEmojiId: '1' } },
         ],
         [
             'an emoji status with a numeric id',
-            { ...SENT, emojiStatus: { customEmojiId: 1, expiresAt: 2 } },
+            { ...SENT, emojiStatus: { customEmojiId: 1, nextPickAt: 2 } },
         ],
         ['paused missing', { ...SENT, paused: undefined }],
         ['restored as a string', { ...SENT, restored: 'yes' }],

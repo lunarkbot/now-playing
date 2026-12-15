@@ -1,6 +1,5 @@
 //! Commands of the setup wizard.
 
-use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -8,6 +7,7 @@ use tauri::async_runtime::{self, JoinHandle};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 
 use crate::app_windows;
+use crate::browser;
 use crate::emoji_access;
 use crate::engine::{Engine, ForgetError};
 use crate::listening::retry_delay;
@@ -214,7 +214,7 @@ pub async fn save_token(app: AppHandle, token: String) -> Result<BotProfile, Tok
 #[tauri::command]
 pub async fn forget_token(app: AppHandle) -> Result<(), TokenCheckError> {
     let engine = app.try_state::<Engine>().ok_or(TokenCheckError::Internal)?;
-    engine.forget().await.map_err(|error| {
+    let forgotten = engine.forget().await.map_err(|error| {
         eprintln!("could not forget the token: {error}");
         match error {
             ForgetError::Restore(problem) => {
@@ -225,8 +225,9 @@ pub async fn forget_token(app: AppHandle) -> Result<(), TokenCheckError> {
             }
         }
     })?;
-    // Only now: with the token kept, an Owner step open goes on looking.
-    if let Some(watch) = app.try_state::<OwnerWatch>() {
+    // Only now: with the token kept, an Owner step open goes on looking. A token stored
+    // meanwhile is the wizard's, whose search goes on too.
+    if forgotten && let Some(watch) = app.try_state::<OwnerWatch>() {
         watch.stop();
         *watch.search() = None;
     }
@@ -389,21 +390,10 @@ async fn open_chat(bot: &Bot) -> Result<(), TokenCheckError> {
         .as_deref()
         .and_then(setup::bot_link)
         .ok_or(TokenCheckError::Internal)?;
-    // Explorer hands a URL to its default handler. Its exit code is 1 even when it did.
-    let started =
-        async_runtime::spawn_blocking(move || Command::new("explorer.exe").arg(link).status())
-            .await;
-    match started {
-        Ok(Ok(_)) => Ok(()),
-        Ok(Err(error)) => {
-            eprintln!("could not start the browser: {error}");
-            Err(TokenCheckError::Internal)
-        }
-        Err(error) => {
-            eprintln!("could not start the browser: {error}");
-            Err(TokenCheckError::Internal)
-        }
-    }
+    browser::open(link).await.map_err(|error| {
+        eprintln!("{error}");
+        TokenCheckError::Internal
+    })
 }
 
 /// Sends the owner the button that opens the Mini App, then opens the chat with the bot.

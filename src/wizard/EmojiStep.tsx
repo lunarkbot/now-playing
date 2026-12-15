@@ -75,13 +75,11 @@ export function EmojiStep({
                     </StepRow>
                 </div>
                 {granted !== true && (failure !== null || problem !== null) && (
-                    <div>
-                        <Pill tone="error">
-                            {failure !== null
-                                ? REQUEST_FAILURES[failure]
-                                : problem !== null && FAILURES[problem]}
-                        </Pill>
-                    </div>
+                    <Pill tone="error">
+                        {failure !== null
+                            ? REQUEST_FAILURES[failure]
+                            : problem !== null && FAILURES[problem]}
+                    </Pill>
                 )}
                 <div>
                     <Button

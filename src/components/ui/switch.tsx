@@ -5,10 +5,12 @@ export function Switch({
     checked,
     onCheckedChange,
     label,
+    disabled = false,
 }: {
     checked: boolean;
     onCheckedChange: (checked: boolean) => void;
     label: string;
+    disabled?: boolean;
 }) {
     return (
         <button
@@ -16,6 +18,7 @@ export function Switch({
             role="switch"
             aria-checked={checked}
             aria-label={label}
+            disabled={disabled}
             onClick={() => {
                 onCheckedChange(!checked);
             }}
@@ -24,6 +27,7 @@ export function Switch({
                 checked
                     ? 'border-primary bg-primary'
                     : 'border-muted-foreground bg-transparent',
+                disabled && 'opacity-40',
             )}
         >
             <span

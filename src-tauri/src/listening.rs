@@ -113,6 +113,7 @@ impl EmojiPick {
     /// Follows the session at `now`: no emoji between sessions or from an empty `pool`; else
     /// the one picked, or a new one taken from `pool` by `random` when that one is no longer
     /// in it or was picked `repick` ago. A new pick differs from the last where it can.
+    /// Returns whether an emoji was picked now.
     pub fn follow(
         &mut self,
         in_session: bool,
@@ -120,17 +121,17 @@ impl EmojiPick {
         repick: Option<Duration>,
         now: Instant,
         random: u64,
-    ) {
+    ) -> bool {
         if !in_session || pool.is_empty() {
             self.current = None;
-            return;
+            return false;
         }
         let keep = self.current.as_ref().is_some_and(|(id, picked_at)| {
             pool.contains(id)
                 && repick.is_none_or(|every| now.saturating_duration_since(*picked_at) < every)
         });
         if keep {
-            return;
+            return false;
         }
         let last = self.current.take().map(|(id, _)| id);
         let others: Vec<&CustomEmojiId> = pool
@@ -148,6 +149,7 @@ impl EmojiPick {
             .and_then(|index| usize::try_from(index).ok())
             .unwrap_or(0);
         self.current = choices.get(index).map(|&id| (id.clone(), now));
+        self.current.is_some()
     }
 
     /// The emoji picked; `None` for none.
@@ -693,6 +695,19 @@ mod tests {
         // The same random number would pick 1 again: the last one is left out.
         pick.follow(true, &ids, every, start + Duration::from_secs(300), 0);
         assert_eq!(pick.emoji(), Some(&emoji("2")));
+    }
+
+    #[test]
+    fn following_tells_only_a_new_pick() {
+        let start = Instant::now();
+        let every = Some(Duration::from_secs(300));
+        let ids = pool(&["1", "2"]);
+        let mut pick = EmojiPick::default();
+        assert!(pick.follow(true, &ids, every, start, 0));
+        assert!(!pick.follow(true, &ids, every, start + Duration::from_secs(299), 0));
+        assert!(pick.follow(true, &ids, every, start + Duration::from_secs(300), 0));
+        assert!(!pick.follow(false, &ids, every, start, 0));
+        assert!(!pick.follow(true, &[], every, start, 0));
     }
 
     #[test]

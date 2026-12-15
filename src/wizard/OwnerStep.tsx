@@ -113,9 +113,7 @@ export function OwnerStep({
                     </div>
                 )}
                 {problem !== null && (
-                    <div>
-                        <Pill tone="error">{FAILURES[problem]}</Pill>
-                    </div>
+                    <Pill tone="error">{FAILURES[problem]}</Pill>
                 )}
             </div>
         </WizardPage>

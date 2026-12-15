@@ -2,7 +2,7 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import type { ReactNode } from 'react';
 
 const pillVariants = cva(
-    'inline-flex h-[22px] shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-medium whitespace-nowrap before:size-1.5 before:rounded-full before:bg-current',
+    'inline-flex h-[22px] w-fit shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-medium whitespace-nowrap before:size-1.5 before:rounded-full before:bg-current',
     {
         variants: {
             tone: {
