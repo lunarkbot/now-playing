@@ -12,7 +12,7 @@
   <Identity
     Name="lunarkbot.dev.NowPlayingStatus"
     Publisher="CN=13210F60-E057-4930-8B64-65DD6F2C9180"
-    Version="0.1.0.0"
+    Version="1.0.0.0"
     ProcessorArchitecture="x64" />
 
   <Properties>

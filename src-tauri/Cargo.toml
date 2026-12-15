@@ -1,6 +1,6 @@
 [package]
 name = "now-playing"
-version = "0.1.0"
+version = "1.0.0"
 description = "Shows the music playing on your PC in your Telegram status"
 authors = ["Sergej Bopp"]
 license = "MIT"
