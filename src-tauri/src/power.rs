@@ -67,7 +67,7 @@ pub fn watch(events: mpsc::UnboundedSender<PowerEvent>) -> Result<(), PowerError
     let mut registration: *mut c_void = std::ptr::null_mut();
     #[expect(
         unsafe_code,
-        reason = "the only way a desktop app hears of a suspend in time; see AGENTS.md 2.2"
+        reason = "the only way a desktop app hears of a suspend in time; Tauri and WinRT offer none"
     )]
     // SAFETY: `recipient` points to parameters that live for the rest of the process, whose
     // callback is a plain function; `registration` is a valid place for the handle.

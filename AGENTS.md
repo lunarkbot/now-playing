@@ -53,7 +53,7 @@ One to three lines. State the rule, then stop. Never put history, ticket or mile
 
 Public items carry a one-sentence summary on the first line of their doc comment. A Rust `pub fn` returning `Result` has an `# Errors` section; a TypeScript export that throws has `@throws`.
 
-`TODO` comments are not committed. Open work lives in issues.
+`TODO` comments are not committed. Open work lives in issues. Code never cites this file: it states the reason itself.
 
 ### 2.4. No premature abstraction
 
@@ -149,4 +149,5 @@ Each list entry carries its reason. The lists grow by reviewed addition, never b
 - `just ci` before every commit; the pre-commit hook runs the relevant part of it.
 - `just fix` applies the mechanical fixes (clippy, rustfmt, ESLint, Prettier).
 - Formatting: `.editorconfig` is authoritative (4 spaces, LF, UTF-8); Prettier with single quotes in TS and double quotes in JSX attributes.
+- Work is committed to `develop`; a `feature/…` branch only when the owner asks for one. `main` only takes a PR from `develop`: a push to it can publish the Mini App.
 - Commits follow Conventional Commits: `feat(tray): …`, `fix(telegram): …`, `chore(deps): …`.
